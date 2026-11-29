@@ -90,6 +90,7 @@ jobs:
 
     steps:
       - name: Deploy via SSH
+        id: ssh
         uses: appleboy/ssh-action@v1
         env:
           DEPLOY_MODE: ${{ needs.request.outputs.mode }}
@@ -103,8 +104,11 @@ jobs:
           port: ${{ secrets.SERVER_PORT }}
           envs: DEPLOY_MODE,REQUESTED_SHA,VLIST_VERSION,BOOTSTRAP_SHA
           command_timeout: 16m
+          capture_stdout: true
           script: |
             set -e
+            # Only fixed result records leave the deployment script.
+            exec 3>&1 >/dev/null 2>&1
 
             # Set up PATH explicitly (avoid sourcing .zshrc — it fails
             # in non-interactive SSH sessions due to prompt/completion setup)
@@ -116,8 +120,10 @@ jobs:
 
             # Resolve the site target before touching the live deployment.
             hold() {
-              printf 'site redeploy held: %s\n' "$1" >&2
-              exit 1
+              # The action may omit its output on a nonzero exit. The runner
+              # translates this result into a failed deployment.
+              printf 'DEPLOY_RESULT hold %s\n' "$1" >&3
+              exit 0
             }
             select_site() {
               site_record="$(git rev-parse --git-path deploy-site-sha)"
@@ -125,7 +131,7 @@ jobs:
               if [ ! -e "$site_record" ]; then
                 [[ "$BOOTSTRAP_SHA" =~ ^[0-9a-f]{40}$ ]] &&
                   [ "$BOOTSTRAP_SHA" = "$(git rev-parse HEAD)" ] ||
-                  hold 'verified bootstrap SHA does not match the checkout'
+                  hold bootstrap
                 bootstrap_sha="$BOOTSTRAP_SHA"
               fi
               case "$DEPLOY_MODE" in
@@ -134,23 +140,23 @@ jobs:
                   site_sha="$bootstrap_sha"
                   if [ -z "$site_sha" ]; then site_sha="$(cat "$site_record")"; fi
                   live_version="$(bun -p 'require("./node_modules/vlist/package.json").version')" ||
-                    hold 'installed vlist version unavailable'
+                    hold installed_version
                   stable='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-                  [[ "$live_version" =~ $stable ]] || hold 'installed vlist version unavailable'
+                  [[ "$live_version" =~ $stable ]] || hold installed_version
                   if [ "$VLIST_VERSION" != "$live_version" ] &&
                      [ "$(printf '%s\n' "$VLIST_VERSION" "$live_version" | sort -V | tail -n 1)" = "$live_version" ]; then
-                    hold 'stable release superseded by installed version'
+                    hold superseded
                   fi
                   ;;
                 site) site_sha="$REQUESTED_SHA" ;;
-                *) hold 'unsupported deploy request' ;;
+                *) hold unsupported_request ;;
               esac
             }
             verify_site_commit() {
               [[ "$1" =~ ^[0-9a-f]{40}$ ]] &&
                 [ "$(git cat-file -t "$1" 2>/dev/null)" = commit ] &&
                 git merge-base --is-ancestor "$1" FETCH_HEAD ||
-                hold 'site SHA is not a verified main commit'
+                hold site_commit
             }
             record_site_sha() {
               printf '%s\n' "$1" > "$site_record.tmp"
@@ -543,9 +549,34 @@ jobs:
             rm -rf .deploy-prev .deploy-next .deploy-probe .deploy-link.tmp
             rm -f .deploy-swap.ts
 
-            echo "✅ Deployed successfully"
+            printf 'DEPLOY_RESULT deployed\n' >&3
+
+      - name: Confirm origin deployment result
+        id: origin
+        if: ${{ !cancelled() }}
+        env:
+          SSH_OUTCOME: ${{ steps.ssh.outcome }}
+          SSH_RESULT: ${{ steps.ssh.outputs.stdout }}
+        run: |
+          reason='SSH deployment failed'
+          if [ "$SSH_OUTCOME" = success ]; then
+            marker="$(printf '%s\n' "$SSH_RESULT" | grep '^DEPLOY_RESULT' || true)"
+            case "$marker" in
+              'DEPLOY_RESULT deployed') exit 0 ;;
+              'DEPLOY_RESULT hold bootstrap') reason='verified bootstrap SHA does not match the checkout' ;;
+              'DEPLOY_RESULT hold installed_version') reason='installed vlist version unavailable' ;;
+              'DEPLOY_RESULT hold superseded') reason='stable release superseded by installed version' ;;
+              'DEPLOY_RESULT hold unsupported_request') reason='unsupported deploy request' ;;
+              'DEPLOY_RESULT hold site_commit') reason='site SHA is not a verified main commit' ;;
+              *) reason='deployment result unavailable' ;;
+            esac
+          fi
+          printf 'site redeploy held: %s\n' "$reason" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
 
       - name: Purge Cloudflare cache
+        id: purge
+        if: steps.origin.outcome == 'success'
         run: |
           curl -sf -X POST \
             "https://api.cloudflare.com/client/v4/zones/${{ secrets.CF_ZONE_ID }}/purge_cache" \
@@ -558,6 +589,8 @@ jobs:
       # the installed package). A deploy that left it behind fails here instead
       # of reporting success.
       - name: Verify the live version
+        id: verify
+        if: steps.origin.outcome == 'success'
         env:
           REQUESTED: ${{ needs.request.outputs.version }}
         run: |
@@ -570,4 +603,15 @@ jobs:
             sleep 10
           done
           echo "::error::vlist.io does not show v$expected two minutes after the deploy"
+          exit 1
+
+      - name: Summarize failed postcheck
+        id: postcheck_failure
+        if: failure() && steps.origin.outcome == 'success'
+        env:
+          PURGE_OUTCOME: ${{ steps.purge.outcome }}
+        run: |
+          reason='edge version verification failed'
+          if [ "$PURGE_OUTCOME" = failure ]; then reason='CDN purge failed'; fi
+          printf 'site redeploy held: %s\n' "$reason" >> "$GITHUB_STEP_SUMMARY"
           exit 1

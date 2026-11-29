@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-type Step = { id?: string; name?: string; run?: string; with?: { script?: string } };
+type Step = { id?: string; name?: string; if?: string; run?: string; with?: { script?: string; capture_stdout?: boolean } };
 type Job = { if?: string; needs?: string; concurrency?: { group: string; queue: string }; steps: Step[] };
 const workflow = Bun.YAML.parse(await Bun.file(
   new URL("../../.github/workflows/deploy.yml", import.meta.url),
@@ -13,6 +13,7 @@ const live = "a".repeat(40);
 const merged = "b".repeat(40);
 const approved = merged + " 3.8.15";
 const hostScript = () => workflow.jobs.deploy.steps.find((step) => step.name === "Deploy via SSH")?.with?.script;
+const deployStep = (id: string) => workflow.jobs.deploy.steps.find((step) => step.id === id);
 
 function temporary(use: (dir: string) => void) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-routing-"));
@@ -66,6 +67,44 @@ test("a stable dispatch authorizes its exact version without an approved site pa
   }),
 );
 
+function runDeployStep(dir: string, id: string, env: Record<string, string>, services = "") {
+  const summary = join(dir, "deployment-summary");
+  writeFileSync(summary, "");
+  expect(deployStep(id)?.run).toBeDefined();
+  const result = Bun.spawnSync(["bash", "-ec", services + deployStep(id)!.run!], {
+    env: { ...process.env, GITHUB_STEP_SUMMARY: summary, ...env },
+  });
+  expect(result.stdout.toString() + result.stderr.toString()).not.toContain("private fixture");
+  return [result.exitCode, readFileSync(summary, "utf8")];
+}
+
+test("only an affirmative SSH result admits postchecks and all failures get fixed summaries", () =>
+  temporary((dir) => {
+    for (const [outcome, output, reason] of [
+      ["success", "DEPLOY_RESULT hold bootstrap", "verified bootstrap SHA does not match the checkout"],
+      ["success", "DEPLOY_RESULT hold private fixture", "deployment result unavailable"],
+      ["success", "", "deployment result unavailable"],
+      ["success", "DEPLOY_RESULT deployed\nDEPLOY_RESULT hold bootstrap", "deployment result unavailable"],
+      ["failure", "", "SSH deployment failed"],
+      ["failure", "DEPLOY_RESULT deployed", "SSH deployment failed"],
+      ["success", "DEPLOY_RESULT deployed", ""],
+    ]) {
+      expect(runDeployStep(dir, "origin", { SSH_OUTCOME: outcome, SSH_RESULT: output + "\nprivate fixture" }))
+        .toEqual(reason ? [1, `site redeploy held: ${reason}\n`] : [0, ""]);
+    }
+    expect(deployStep("ssh")?.with?.capture_stdout).toBe(true);
+    expect(deployStep("origin")?.if).toBe("${{ !cancelled() }}");
+    expect(deployStep("purge")?.if).toBe("steps.origin.outcome == 'success'");
+    expect(deployStep("verify")?.if).toBe("steps.origin.outcome == 'success'");
+    expect(deployStep("postcheck_failure")?.if).toBe("failure() && steps.origin.outcome == 'success'");
+    expect(runDeployStep(dir, "verify", { REQUESTED: "3.8.16" }, "curl() { echo v3.8.16; }\n")).toEqual([0, ""]);
+    expect(runDeployStep(dir, "verify", { REQUESTED: "3.8.16" },
+      "curl() { echo v3.8.15; }; sleep() { :; }\n")).toEqual([1, ""]);
+    expect(runDeployStep(dir, "postcheck_failure", { PURGE_OUTCOME: "failure" })).toEqual([1, "site redeploy held: CDN purge failed\n"]);
+    expect(runDeployStep(dir, "postcheck_failure", { PURGE_OUTCOME: "success" })).toEqual([1, "site redeploy held: edge version verification failed\n"]);
+  }),
+);
+
 function git(dir: string, ...args: string[]) {
   const result = Bun.spawnSync(["git", ...args], { cwd: dir });
   if (result.exitCode !== 0) throw new Error(result.stderr.toString());
@@ -96,12 +135,12 @@ test("host routing pins the recorded live commit with main ahead and refuses sta
     writeFileSync(manifest, '{"version":"3.8.15"}');
     const record = join(dir, ".git/deploy-site-sha");
     const select = (inputs: Record<string, string> = {}) => Bun.spawnSync(
-      ["bash", "-ec", routing + '\nselect_site\ngit fetch origin main\nverify_site_commit "$site_sha"\nprintf "%s %s" "$site_sha" "$VLIST_VERSION"'],
+      ["bash", "-ec", 'exec 3>&1\n' + routing + '\nselect_site\ngit fetch origin main\nverify_site_commit "$site_sha"\nprintf "%s %s" "$site_sha" "$VLIST_VERSION"'],
       { cwd: dir, env: { ...process.env, DEPLOY_MODE: "release", BOOTSTRAP_SHA: "",
         VLIST_VERSION: "3.8.16", REQUESTED_SHA: "", ...inputs } },
     );
-    expect(select().exitCode).not.toBe(0);
-    expect(select({ BOOTSTRAP_SHA: ahead }).exitCode).not.toBe(0);
+    expect(select().stdout.toString()).toBe("DEPLOY_RESULT hold bootstrap\n");
+    expect(select({ BOOTSTRAP_SHA: ahead }).stdout.toString()).toBe("DEPLOY_RESULT hold bootstrap\n");
     expect(select({ BOOTSTRAP_SHA: current }).stdout.toString()).toBe(`${current} 3.8.16`);
     expect(existsSync(record)).toBe(false);
     writeFileSync(record, current + "\n");
@@ -109,7 +148,7 @@ test("host routing pins the recorded live commit with main ahead and refuses sta
     // Today's deploy can leave HEAD on a failed manual candidate before PM2 reload.
     git(dir, "checkout", "--detach", ahead);
     expect(select().stdout.toString()).toBe(`${current} 3.8.16`);
-    expect(select({ VLIST_VERSION: "3.8.14" }).exitCode).not.toBe(0);
+    expect(select({ VLIST_VERSION: "3.8.14" }).stdout.toString()).toBe("DEPLOY_RESULT hold superseded\n");
     expect(select({ VLIST_VERSION: "3.8.15" }).stdout.toString()).toBe(`${current} 3.8.15`);
     expect(select({ DEPLOY_MODE: "site", REQUESTED_SHA: ahead }).stdout.toString()).toBe(`${ahead} 3.8.16`);
     expect(git(dir, "rev-parse", "HEAD")).toBe(ahead);
@@ -173,22 +212,26 @@ bun() {
     const reloads = join(dir, "reloads");
     const failed = deploy("workflow_dispatch", manual, "yes");
     expect(failed.exitCode).toBe(1);
-    expect(failed.stdout.toString()).toContain("build failed after publication");
+    expect(failed.stdout.toString() + failed.stderr.toString()).toBe("");
+    expect(runDeployStep(dir, "origin", { SSH_OUTCOME: "failure", SSH_RESULT: failed.stdout.toString() }))
+      .toEqual([1, "site redeploy held: SSH deployment failed\n"]);
     expect(git(app, "rev-parse", "HEAD")).toBe(candidate);
     expect(readFileSync(record, "utf8")).toBe(old + "\n");
     expect(readFileSync(join(app, "node_modules/vlist/package.json"), "utf8")).toContain("3.8.14");
     expect(existsSync(reloads)).toBe(false);
 
     const stable = deploy("repository_dispatch", { APPROVED_PAIR: "", RELEASE_TAG: "v3.8.16" });
-    expect(stable.stderr.toString()).not.toContain("site redeploy held");
     expect(stable.exitCode).toBe(0);
+    expect(stable.stdout.toString()).toBe("DEPLOY_RESULT deployed\n");
     expect(readFileSync(reloads, "utf8")).toBe(`${old} 3.8.16\n`);
     expect(readFileSync(record, "utf8")).toBe(old + "\n");
     expect(readFileSync(manifest, "utf8")).toContain('"site":"old"');
 
     const delayed = deploy("repository_dispatch", { APPROVED_PAIR: "", RELEASE_TAG: "v3.8.15" });
-    expect(delayed.exitCode).toBe(1);
-    expect(delayed.stderr.toString()).toContain("site redeploy held: stable release superseded by installed version");
+    expect(delayed.exitCode).toBe(0);
+    expect(delayed.stderr.toString()).toBe("");
+    expect(runDeployStep(dir, "origin", { SSH_OUTCOME: "success", SSH_RESULT: delayed.stdout.toString() }))
+      .toEqual([1, "site redeploy held: stable release superseded by installed version\n"]);
     expect(readFileSync(reloads, "utf8")).toBe(`${old} 3.8.16\n`);
 
     const approvedSite = deploy("workflow_dispatch", {
