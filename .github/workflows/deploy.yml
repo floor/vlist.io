@@ -85,30 +85,43 @@ jobs:
     concurrency:
       group: deploy-production
       queue: max
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 18
 
     steps:
+      - name: Fetch the SSH action entrypoint
+        uses: actions/checkout@v6
+        with:
+          repository: appleboy/ssh-action
+          ref: 0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+          path: .deploy-ssh-action
+          persist-credentials: false
+
       - name: Deploy via SSH
         id: ssh
-        uses: appleboy/ssh-action@v1
+        shell: bash
         env:
           DEPLOY_MODE: ${{ needs.request.outputs.mode }}
           REQUESTED_SHA: ${{ needs.request.outputs.sha }}
           VLIST_VERSION: ${{ needs.request.outputs.version }}
           BOOTSTRAP_SHA: ${{ vars.PRODUCTION_BOOTSTRAP_SHA }}
-        with:
-          host: ${{ secrets.SERVER_HOST }}
-          username: ${{ secrets.SERVER_USER }}
-          key: ${{ secrets.SERVER_SSH_KEY }}
-          port: ${{ secrets.SERVER_PORT }}
-          envs: DEPLOY_MODE,REQUESTED_SHA,VLIST_VERSION,BOOTSTRAP_SHA
-          command_timeout: 16m
-          capture_stdout: true
-          script: |
+          SSH_ACTION_PATH: ${{ github.workspace }}/.deploy-ssh-action
+          INPUT_HOST: ${{ secrets.SERVER_HOST }}
+          INPUT_USERNAME: ${{ secrets.SERVER_USER }}
+          INPUT_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          INPUT_PORT: ${{ secrets.SERVER_PORT }}
+          INPUT_ENVS: DEPLOY_MODE,REQUESTED_SHA,VLIST_VERSION,BOOTSTRAP_SHA,DEPLOY_RESULT_TOKEN
+          INPUT_TIMEOUT: 30s
+          INPUT_COMMAND_TIMEOUT: 16m
+          INPUT_CURL_INSECURE: 'false'
+          INPUT_CAPTURE_STDOUT: 'false'
+          INPUT_SCRIPT: |
             set -e
-            # Only fixed result records leave the deployment script.
-            exec 3>&1 >/dev/null 2>&1
+            unset result_token
+            result_token="$DEPLOY_RESULT_TOKEN"
+            unset DEPLOY_RESULT_TOKEN
 
             # Set up PATH explicitly (avoid sourcing .zshrc — it fails
             # in non-interactive SSH sessions due to prompt/completion setup)
@@ -120,9 +133,7 @@ jobs:
 
             # Resolve the site target before touching the live deployment.
             hold() {
-              # The action may omit its output on a nonzero exit. The runner
-              # translates this result into a failed deployment.
-              printf 'DEPLOY_RESULT hold %s\n' "$1" >&3
+              printf 'DEPLOY_RESULT %s hold %s\n' "$result_token" "$1"
               exit 0
             }
             select_site() {
@@ -328,6 +339,10 @@ jobs:
 
             recover_live_path
             select_site
+            git fetch origin main
+            verify_site_commit "$site_sha"
+            if [ -n "$bootstrap_sha" ]; then verify_site_commit "$bootstrap_sha"; fi
+
             cat > .deploy-swap.ts <<'DEPLOY_SWAP'
             import { lstatSync, readdirSync, readlinkSync, symlinkSync, mkdirSync, linkSync, copyFileSync, renameSync } from "node:fs";
             import { join } from "node:path";
@@ -416,10 +431,7 @@ jobs:
 
             # Use the approved site commit selected above for this deployment.
             cd $APP_DIR
-            git fetch origin main
-            verify_site_commit "$site_sha"
             if [ -n "$bootstrap_sha" ]; then
-              verify_site_commit "$bootstrap_sha"
               record_site_sha "$bootstrap_sha"
             fi
             git reset --hard "$site_sha"
@@ -549,25 +561,46 @@ jobs:
             rm -rf .deploy-prev .deploy-next .deploy-probe .deploy-link.tmp
             rm -f .deploy-swap.ts
 
-            printf 'DEPLOY_RESULT deployed\n' >&3
+            echo "✅ Deployed successfully"
+            printf 'DEPLOY_RESULT %s deployed\n' "$result_token"
+        run: |
+          # The action's capture mode frames raw logs with a fixed EOF delimiter.
+          # Keep diagnostics in the log and publish only the validated marker.
+          export GITHUB_ACTION_PATH="$SSH_ACTION_PATH"
+          DEPLOY_RESULT_TOKEN="$(openssl rand -hex 16)"
+          export DEPLOY_RESULT_TOKEN
+          log_token="$(openssl rand -hex 16)"
+          umask 077
+          transcript="$(mktemp)"
+          trap 'rm -f -- "$transcript"' EXIT
+          printf '::stop-commands::%s\n' "$log_token"
+          ssh_status=0
+          bash "$GITHUB_ACTION_PATH/entrypoint.sh" 2>&1 | tee "$transcript" || ssh_status=$?
+          printf '::%s::\n' "$log_token"
+          if [ "$ssh_status" != 0 ]; then exit "$ssh_status"; fi
+          marker="$(sed -n "s/^DEPLOY_RESULT $DEPLOY_RESULT_TOKEN //p" "$transcript")"
+          case "$marker" in
+            deployed|'hold bootstrap'|'hold installed_version'|'hold superseded'|'hold unsupported_request'|'hold site_commit')
+              printf 'result=%s\n' "$marker" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
 
       - name: Confirm origin deployment result
         id: origin
         if: ${{ !cancelled() }}
         env:
           SSH_OUTCOME: ${{ steps.ssh.outcome }}
-          SSH_RESULT: ${{ steps.ssh.outputs.stdout }}
+          SSH_RESULT: ${{ steps.ssh.outputs.result }}
         run: |
           reason='SSH deployment failed'
           if [ "$SSH_OUTCOME" = success ]; then
-            marker="$(printf '%s\n' "$SSH_RESULT" | grep '^DEPLOY_RESULT' || true)"
-            case "$marker" in
-              'DEPLOY_RESULT deployed') exit 0 ;;
-              'DEPLOY_RESULT hold bootstrap') reason='verified bootstrap SHA does not match the checkout' ;;
-              'DEPLOY_RESULT hold installed_version') reason='installed vlist version unavailable' ;;
-              'DEPLOY_RESULT hold superseded') reason='stable release superseded by installed version' ;;
-              'DEPLOY_RESULT hold unsupported_request') reason='unsupported deploy request' ;;
-              'DEPLOY_RESULT hold site_commit') reason='site SHA is not a verified main commit' ;;
+            case "$SSH_RESULT" in
+              deployed) exit 0 ;;
+              'hold bootstrap') reason='verified bootstrap SHA does not match the checkout' ;;
+              'hold installed_version') reason='installed vlist version unavailable' ;;
+              'hold superseded') reason='stable release superseded by installed version' ;;
+              'hold unsupported_request') reason='unsupported deploy request' ;;
+              'hold site_commit') reason='site SHA is not a verified main commit' ;;
               *) reason='deployment result unavailable' ;;
             esac
           fi
