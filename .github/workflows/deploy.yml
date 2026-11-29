@@ -226,6 +226,7 @@ jobs:
           fi
 
           case "$HOLD" in
+            bootstrap_sha_unset) reason="legacy bootstrap SHA is unset" ;;
             bootstrap_evidence_missing) reason="verified legacy site identity unavailable" ;;
             origin_evidence_missing) reason="origin evidence missing" ;;
             worker_evidence_missing) reason="two-worker evidence missing" ;;

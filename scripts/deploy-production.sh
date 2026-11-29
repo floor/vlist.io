@@ -547,6 +547,9 @@ if [ -f .deploy-pending ]; then
 fi
 
 if [ -f .deploy-live ] && ! live_ok; then recover_live_path; fi
+if [ ! -f .deploy-live ] && [ -z "${BOOTSTRAP_SHA:-}" ]; then
+  hold bootstrap_sha_unset
+fi
 live_stamp="$(local_stamp node_modules)" || hold origin_evidence_missing
 if [ ! -f .deploy-live ]; then
   live_sha="$(git rev-parse HEAD)"

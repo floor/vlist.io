@@ -215,6 +215,8 @@ Production is deployed via GitHub Actions:
 
 Set the repository variable `PRODUCTION_RELEASE_PAIR` to the approved `<full site SHA> <stable vlist version>` before requesting a site deploy. A push to `main` without a matching release line appears as held in Actions. For a manual run, supply the same pair in Deploy on `main`, or run `bun run deploy <full site SHA> <stable vlist version>` with a GitHub CLI that returns the created run URL.
 
+Before cutover, the repository owner sets `PRODUCTION_BOOTSTRAP_SHA` once to the full live site commit SHA, verified against the successful Deploy run for the site then serving production. The first eligible run uses this value to verify and adopt the legacy generation.
+
 Deploy stages the requested dependencies and assets. Confined benchmark checks protect the live SQLite database before and after an activation. Promotion requires matching historical digests, nondecreasing counts, two verified workers, and successful purge and edge checks. A failed postcheck restores the previous app, assets and dependencies against the current database. Actions reports fixed hold reasons and capacity warnings.
 
 ### Server Layout

@@ -68,7 +68,7 @@ while IFS= read -r line; do
     warning=true
   elif [[ "$line" == 'DEPLOY_RECOVERED' ]]; then
     recovered=true
-  elif [[ "$line" =~ ^DEPLOY_HOLD\ (bootstrap_evidence_missing|origin_evidence_missing|worker_evidence_missing|previous_attempt_not_proven_complete|rollback_failed|snapshot_confinement_unavailable|snapshot_capacity_exceeded|snapshot_source_unavailable|snapshot_pressure_exceeded|snapshot_busy|snapshot_evidence_missing|snapshot_check_failed|snapshot_cleanup_failed|historical_digest_mismatch|release_superseded|reserved_site_path|release_metadata_mismatch)$ ]]; then
+  elif [[ "$line" =~ ^DEPLOY_HOLD\ (bootstrap_sha_unset|bootstrap_evidence_missing|origin_evidence_missing|worker_evidence_missing|previous_attempt_not_proven_complete|rollback_failed|snapshot_confinement_unavailable|snapshot_capacity_exceeded|snapshot_source_unavailable|snapshot_pressure_exceeded|snapshot_busy|snapshot_evidence_missing|snapshot_check_failed|snapshot_cleanup_failed|historical_digest_mismatch|release_superseded|reserved_site_path|release_metadata_mismatch)$ ]]; then
     hold="${BASH_REMATCH[1]}"
   elif [[ "$phase" == inspect && "$line" =~ ^DEPLOY_PENDING\ (none|[0-9]+\.[0-9]+)$ ]]; then
     pending="${BASH_REMATCH[1]}"

@@ -658,7 +658,7 @@ test("a stable dispatch uses the origin-verified SHA while main is held, and dup
   expect(f.state()).toContain("release:3.8.14");
   expect(readdirSync(f.snapshotRoot)).toEqual(["last.json"]);
   expect(JSON.parse(readFileSync(join(f.snapshotRoot, "last.json"), "utf8")).after.attempt).toBe("123.1");
-  const duplicate = await f.deploy("release", "3.8.14", "", "124");
+  const duplicate = await f.deploy("release", "3.8.14", "", "124", "1", "");
   expect(duplicate.exit).toBe(0);
   expect(duplicate.stdout).toContain(`DEPLOY_RESULT verify 124.1 ${f.live} ${f.metadata["3.8.14"].commit}`);
   expect(JSON.parse(readFileSync(join(f.snapshotRoot, "last.json"), "utf8")).after.attempt).toBe("124.1");
@@ -1015,3 +1015,32 @@ test("a duplicate with failed edge verification keeps the fresh baseline and nev
   expect(existsSync(join(f.snapshotRoot, "after/benchmarks.db"))).toBe(false);
   expect(f.state()).toContain("release:3.8.14");
 }), 30000);
+
+test.each([
+  ["", "site redeploy held: legacy bootstrap SHA is unset"],
+  ["wrong", "site redeploy held: verified legacy site identity unavailable"],
+])("a first stable dispatch with %j bootstrap config holds before migration", (configured, summary) =>
+  withFixture(async (f) => {
+    const binding = steps.find((item) => item.id === "ssh")?.env?.BOOTSTRAP_SHA;
+    expect(binding).toBe("${{ vars.PRODUCTION_BOOTSTRAP_SHA }}");
+    const ref = /^\$\{\{ vars\.(\w+) \}\}$/.exec(binding!);
+    const vars: Record<string, string> = configured
+      ? { PRODUCTION_BOOTSTRAP_SHA: f.held }
+      : {};
+    const bootstrap = vars[ref![1]] ?? "";
+    const request = f.request({ EVENT_NAME: "repository_dispatch", DISPATCH_VERSION: "v3.8.14" });
+    expect(request).toMatchObject({ exit: 0, output: "mode=release\nsha=\nversion=3.8.14" });
+    const origin = await f.deploy("release", "3.8.14", "", "123", "1", bootstrap);
+    expect(origin.exit).toBe(1);
+    expect(f.events()).toEqual([]);
+    expect(f.head()).toBe(f.live);
+    expect(f.asset()).toBe("live site");
+    expect(lstatSync(join(f.app, "node_modules")).isSymbolicLink()).toBe(false);
+    expect(lstatSync(join(f.app, "dist")).isSymbolicLink()).toBe(false);
+    expect(existsSync(join(f.app, ".deploy-swap.ts"))).toBe(false);
+    expect(existsSync(join(f.app, ".deploy-live"))).toBe(false);
+    expect(existsSync(join(f.app, ".deploy-pending"))).toBe(false);
+    expect(existsSync(f.snapshotRoot)).toBe(false);
+    expect(readFileSync(f.summary, "utf8")).toBe(summary + "\n");
+  }), 30000,
+);
