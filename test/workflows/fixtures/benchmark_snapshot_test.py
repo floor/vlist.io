@@ -245,7 +245,7 @@ try: os.execv('/bin/true', ['/bin/true'])
 except PermissionError: pass
 else: raise AssertionError('exec allowed')
 assert not (home/'outside').exists()
-with sqlite3.connect(db.as_uri()+'?mode=ro', uri=True) as source_db:
+with sqlite3.connect(helper.uri(db, "ro"), uri=True) as source_db:
     assert source_db.execute('SELECT count(*) FROM benchmark_runs').fetchone() == (1,)
 (backup/'private-probe').write_text('allowed')
 (backup/'private-probe').unlink()
