@@ -64,11 +64,11 @@ describe("photo URLs", () => {
 });
 
 describe("the photo set's directory", () => {
-  test("one spelling, and the same directory deploy.yml fills", () => {
+  test("one spelling, and the same directory the deploy script fills", () => {
     // The default (config.ts, and the mirror script) and the deploy clone must
     // name the same directory, or production 404s every /photos/* file.
     const deploy = readFileSync(
-      join(ROOT, ".github/workflows/deploy.yml"),
+      join(ROOT, "scripts/deploy-production.sh"),
       "utf8",
     );
     const deployed = deploy.match(/PHOTOS_DIR="([^"]+)"/)?.[1];
