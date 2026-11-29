@@ -1,19 +1,15 @@
-// This preload intercepts every subprocess request made by the deploy wrapper.
-// Commands are reported to the parent test, never executed.
-Bun.spawn = (cmd) => {
-  if (cmd[0] !== "gh") throw new Error("Unexpected command: " + cmd[0]);
-  console.error("DEPLOY_TEST_GH " + JSON.stringify(cmd));
-  let output;
-  if (cmd[1] === "workflow" && cmd[2] === "run") output = "stub dispatch";
-  else if (cmd[1] === "run" && cmd[2] === "list") {
-    output = JSON.stringify([{ databaseId: 123, status: "completed", conclusion: "success" }]);
-  } else if (cmd[1] === "run" && cmd[2] === "view") {
-    output = JSON.stringify({ status: "completed", conclusion: process.env.DEPLOY_TEST_CONCLUSION });
-  } else throw new Error("Unexpected gh command: " + JSON.stringify(cmd));
-  return {
-    stdout: new Blob([output]).stream(),
-    stderr: new Blob([]).stream(),
-    exited: Promise.resolve(0),
-  };
+// Intercept every gh call so the deploy wrapper cannot dispatch a real workflow.
+Bun.spawn = (command) => {
+  if (command[0] !== "gh") throw new Error("Unexpected command: " + command[0]);
+  console.error("DEPLOY_TEST_GH " + JSON.stringify(command));
+  if (command[1] === "workflow" && command[2] === "run") {
+    return {
+      stdout: new Blob([process.env.DEPLOY_TEST_URL]).stream(),
+      exited: Promise.resolve(0),
+    };
+  }
+  if (command[1] === "run" && command[2] === "watch") {
+    return { exited: Promise.resolve(Number(process.env.DEPLOY_TEST_STATUS)) };
+  }
+  throw new Error("Unexpected gh command: " + JSON.stringify(command));
 };
-Bun.sleep = () => Promise.resolve();
