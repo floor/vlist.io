@@ -1,0 +1,201 @@
+import { expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+type Step = { id?: string; name?: string; run?: string; with?: { script?: string } };
+type Job = { if?: string; needs?: string; concurrency?: { group: string; queue: string }; steps: Step[] };
+const workflow = Bun.YAML.parse(await Bun.file(
+  new URL("../../.github/workflows/deploy.yml", import.meta.url),
+).text()) as { concurrency?: unknown; jobs: Record<string, Job> };
+
+const live = "a".repeat(40);
+const merged = "b".repeat(40);
+const approved = merged + " 3.8.15";
+const hostScript = () => workflow.jobs.deploy.steps.find((step) => step.name === "Deploy via SSH")?.with?.script;
+
+function temporary(use: (dir: string) => void) {
+  const dir = mkdtempSync(join(tmpdir(), "deploy-routing-"));
+  try { use(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+function route(dir: string, event: string, inputs: Record<string, string> = {}) {
+  const script = workflow.jobs.request?.steps.find((step) => step.id === "route")?.run;
+  expect(script).toBeDefined();
+  const output = join(dir, "output");
+  const summary = join(dir, "summary");
+  writeFileSync(output, "");
+  writeFileSync(summary, "");
+  const result = Bun.spawnSync(["bash", "-ec", script!], {
+    env: { ...process.env, EVENT: event, REF: "refs/heads/main", APPROVED_PAIR: approved,
+      INPUT_SHA: merged, INPUT_VERSION: "3.8.15", RELEASE_TAG: "v3.8.16",
+      GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, ...inputs },
+  });
+  return { code: result.exitCode, output: readFileSync(output, "utf8"), summary: readFileSync(summary, "utf8") };
+}
+
+test("merging the routing workflow itself is held even with an exact approval and never queues a deploy", () =>
+  temporary((dir) => {
+    expect(route(dir, "push", { GITHUB_SHA: merged })).toEqual({
+      code: 0, output: "", summary: "site redeploy held: pushes do not deploy production\n",
+    });
+    expect(workflow.concurrency).toBeUndefined();
+    expect(workflow.jobs.deploy.needs).toBe("request");
+    expect(workflow.jobs.deploy.if).toBe("needs.request.outputs.mode != ''");
+    expect(workflow.jobs.deploy.concurrency).toEqual({ group: "deploy-production", queue: "max" });
+  }),
+);
+
+test("manual deployment accepts only the exact approved SHA and version on main", () =>
+  temporary((dir) => {
+    expect(route(dir, "workflow_dispatch").output).toBe(`mode=site\nsha=${merged}\nversion=3.8.15\n`);
+    expect(route(dir, "workflow_dispatch", { INPUT_SHA: live }).output).toBe("");
+    expect(route(dir, "workflow_dispatch", { INPUT_VERSION: "3.8.16" }).output).toBe("");
+    expect(route(dir, "workflow_dispatch", { INPUT_SHA: merged.slice(0, 7) }).output).toBe("");
+    expect(route(dir, "workflow_dispatch", { REF: "refs/heads/feature" }).output).toBe("");
+  }),
+);
+
+test("a stable dispatch authorizes its exact version without an approved site pair", () =>
+  temporary((dir) => {
+    expect(route(dir, "repository_dispatch", { APPROVED_PAIR: "" }).output)
+      .toBe("mode=release\nversion=3.8.16\n");
+    for (const tag of ["", "v3.8.16-next.1", "v03.8.16", "v3.8.16+build"]) {
+      expect(route(dir, "repository_dispatch", { RELEASE_TAG: tag }).output).toBe("");
+    }
+  }),
+);
+
+function git(dir: string, ...args: string[]) {
+  const result = Bun.spawnSync(["git", ...args], { cwd: dir });
+  if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+  return result.stdout.toString().trim();
+}
+
+function commit(dir: string, message: string) {
+  git(dir, "add", "package.json");
+  git(dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", message);
+  return git(dir, "rev-parse", "HEAD");
+}
+
+test("host routing pins the recorded live commit with main ahead and refuses stale or unverified routing", () =>
+  temporary((dir) => {
+    const routing = hostScript()?.split("# Resolve the site target before touching the live deployment.\n")[1]
+      ?.split('echo "📦 Deploying vlist.io..."')[0];
+    expect(routing).toBeDefined();
+    git(dir, "init", "-b", "main");
+    git(dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "live");
+    const current = git(dir, "rev-parse", "HEAD");
+    git(dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "held merge");
+    const ahead = git(dir, "rev-parse", "HEAD");
+    git(dir, "update-ref", "refs/remotes/origin/main", ahead);
+    git(dir, "checkout", "--detach", current);
+    git(dir, "remote", "add", "origin", ".");
+    const manifest = join(dir, "node_modules/vlist/package.json");
+    mkdirSync(join(dir, "node_modules/vlist"), { recursive: true });
+    writeFileSync(manifest, '{"version":"3.8.15"}');
+    const record = join(dir, ".git/deploy-site-sha");
+    const select = (inputs: Record<string, string> = {}) => Bun.spawnSync(
+      ["bash", "-ec", routing + '\nselect_site\ngit fetch origin main\nverify_site_commit "$site_sha"\nprintf "%s %s" "$site_sha" "$VLIST_VERSION"'],
+      { cwd: dir, env: { ...process.env, DEPLOY_MODE: "release", BOOTSTRAP_SHA: "",
+        VLIST_VERSION: "3.8.16", REQUESTED_SHA: "", ...inputs } },
+    );
+    expect(select().exitCode).not.toBe(0);
+    expect(select({ BOOTSTRAP_SHA: ahead }).exitCode).not.toBe(0);
+    expect(select({ BOOTSTRAP_SHA: current }).stdout.toString()).toBe(`${current} 3.8.16`);
+    expect(existsSync(record)).toBe(false);
+    writeFileSync(record, current + "\n");
+    expect(select({ BOOTSTRAP_SHA: ahead }).stdout.toString()).toBe(`${current} 3.8.16`);
+    // Today's deploy can leave HEAD on a failed manual candidate before PM2 reload.
+    git(dir, "checkout", "--detach", ahead);
+    expect(select().stdout.toString()).toBe(`${current} 3.8.16`);
+    expect(select({ VLIST_VERSION: "3.8.14" }).exitCode).not.toBe(0);
+    expect(select({ VLIST_VERSION: "3.8.15" }).stdout.toString()).toBe(`${current} 3.8.15`);
+    expect(select({ DEPLOY_MODE: "site", REQUESTED_SHA: ahead }).stdout.toString()).toBe(`${ahead} 3.8.16`);
+    expect(git(dir, "rev-parse", "HEAD")).toBe(ahead);
+  }),
+);
+
+test("the real deploy preserves bootstrap through a failed first manual build and resumes stable routing", () =>
+  temporary((dir) => {
+    const app = join(dir, "site");
+    for (const entry of ["site/.deploy-nodes/old/vlist", "library", "photos"]) {
+      mkdirSync(join(dir, entry), { recursive: true });
+    }
+    const manifest = join(app, "package.json");
+    writeFileSync(manifest, '{"site":"old","dependencies":{"vlist": "file:../vlist"}}');
+    git(app, "init", "-b", "main");
+    const old = commit(app, "live site");
+    writeFileSync(manifest, '{"site":"held","dependencies":{"vlist": "file:../vlist"}}');
+    const candidate = commit(app, "held merge");
+    git(app, "checkout", "--detach", old);
+    git(app, "remote", "add", "origin", ".");
+    writeFileSync(join(app, ".deploy-nodes/old/vlist/package.json"), '{"version":"3.8.14"}');
+    symlinkSync(".deploy-nodes/old", join(app, "node_modules"));
+    const script = hostScript()!
+      .replaceAll("/home/floor/vlist.io", app)
+      .replaceAll("/home/floor/vlist-io-photos", join(dir, "photos"))
+      .replaceAll("/home/floor/vlist", join(dir, "library"));
+    const fakeServices = String.raw`
+fnm() { :; }
+curl() { printf '"%s"\n' "$VLIST_VERSION"; }
+pm2() { printf '%s %s\n' "$(git rev-parse HEAD)" "$VLIST_VERSION" >> "$FIXTURE/reloads"; }
+git() {
+  if [ "$PWD" = "$FIXTURE/library" ] || [ "$1" = -C ]; then return 0; fi
+  command git "$@"
+}
+bun() {
+  case "$1" in
+    install)
+      if [ "$PWD" = "$FIXTURE/site/.deploy-next" ]; then
+        grep -F "\"vlist\": \"$VLIST_VERSION\"" package.json || return 1
+        mkdir -p node_modules/vlist
+        printf '{"version":"%s"}\n' "$VLIST_VERSION" > node_modules/vlist/package.json
+      fi
+      ;;
+    run) [ "$2:$FAIL_BUILD" != build:examples:yes ];;
+    *) command bun "$@" ;;
+  esac
+}
+`;
+    const deploy = (event: string, request: Record<string, string>, fail = "") => {
+      const authorization = route(dir, event, request);
+      expect(authorization.code).toBe(0);
+      const fields = Object.fromEntries(authorization.output.trim().split("\n").map((line) => line.split("=")));
+      return Bun.spawnSync(["bash", "-ec", fakeServices + script], {
+        cwd: dir, timeout: 10_000, env: { ...process.env, HOME: dir, FIXTURE: dir, FAIL_BUILD: fail,
+          DEPLOY_MODE: fields.mode, REQUESTED_SHA: fields.sha ?? "", VLIST_VERSION: fields.version,
+          BOOTSTRAP_SHA: old },
+      });
+    };
+    const manual = { INPUT_SHA: candidate, INPUT_VERSION: "3.8.15", APPROVED_PAIR: candidate + " 3.8.15" };
+    const record = join(app, ".git/deploy-site-sha");
+    const reloads = join(dir, "reloads");
+    const failed = deploy("workflow_dispatch", manual, "yes");
+    expect(failed.exitCode).toBe(1);
+    expect(failed.stdout.toString()).toContain("build failed after publication");
+    expect(git(app, "rev-parse", "HEAD")).toBe(candidate);
+    expect(readFileSync(record, "utf8")).toBe(old + "\n");
+    expect(readFileSync(join(app, "node_modules/vlist/package.json"), "utf8")).toContain("3.8.14");
+    expect(existsSync(reloads)).toBe(false);
+
+    const stable = deploy("repository_dispatch", { APPROVED_PAIR: "", RELEASE_TAG: "v3.8.16" });
+    expect(stable.stderr.toString()).not.toContain("site redeploy held");
+    expect(stable.exitCode).toBe(0);
+    expect(readFileSync(reloads, "utf8")).toBe(`${old} 3.8.16\n`);
+    expect(readFileSync(record, "utf8")).toBe(old + "\n");
+    expect(readFileSync(manifest, "utf8")).toContain('"site":"old"');
+
+    const delayed = deploy("repository_dispatch", { APPROVED_PAIR: "", RELEASE_TAG: "v3.8.15" });
+    expect(delayed.exitCode).toBe(1);
+    expect(delayed.stderr.toString()).toContain("site redeploy held: stable release superseded by installed version");
+    expect(readFileSync(reloads, "utf8")).toBe(`${old} 3.8.16\n`);
+
+    const approvedSite = deploy("workflow_dispatch", {
+      INPUT_SHA: candidate, INPUT_VERSION: "3.8.17", APPROVED_PAIR: candidate + " 3.8.17",
+    });
+    expect(approvedSite.exitCode).toBe(0);
+    expect(readFileSync(reloads, "utf8")).toBe(`${old} 3.8.16\n${candidate} 3.8.17\n`);
+    expect(readFileSync(record, "utf8")).toBe(candidate + "\n");
+  }),
+);

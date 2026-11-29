@@ -1,5 +1,5 @@
 # GitHub Actions — Deploy vlist.io to floor.io
-# Triggers on push to main branch, on a vlist release, or by hand.
+# Reports held pushes. Deploys a vlist release or an explicitly approved site.
 # repository_dispatch runs the default branch's copy of this workflow; main is the default branch.
 # SSHs into the server and runs deploy commands
 # After deploy, purges Cloudflare edge cache so users get fresh content
@@ -16,46 +16,92 @@ on:
   repository_dispatch:
     types: [vlist-released]
 
-  # Allow manual trigger from Actions tab
   workflow_dispatch:
-
-# A vlist release and a vlist.io push can fire close together. Queue instead
-# of cancelling: an in-flight SSH deploy must not be aborted mid-run.
-concurrency:
-  group: deploy-production
-  cancel-in-progress: false
+    inputs:
+      site_sha:
+        description: Approved full site commit SHA
+        type: string
+        required: true
+      version:
+        description: Approved stable vlist version
+        type: string
+        required: true
 
 jobs:
+  request:
+    name: Route deployment request
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.route.outputs.mode }}
+      sha: ${{ steps.route.outputs.sha }}
+      version: ${{ steps.route.outputs.version }}
+    steps:
+      - name: Authorize deployment
+        id: route
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          APPROVED_PAIR: ${{ vars.PRODUCTION_RELEASE_PAIR }}
+          INPUT_SHA: ${{ inputs.site_sha }}
+          INPUT_VERSION: ${{ inputs.version }}
+          RELEASE_TAG: ${{ github.event.client_payload.version }}
+        run: |
+          hold() {
+            printf 'site redeploy held: %s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+          }
+          if [ "$EVENT" = push ]; then
+            hold 'pushes do not deploy production'
+            exit 0
+          fi
+          if [ "$REF" != refs/heads/main ]; then
+            hold 'deploy requests must run on main'
+            exit 1
+          fi
+          stable='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          case "$EVENT" in
+            workflow_dispatch)
+              if ! [[ "$INPUT_SHA" =~ ^[0-9a-f]{40}$ && "$INPUT_VERSION" =~ $stable ]] ||
+                 [ "$APPROVED_PAIR" != "$INPUT_SHA $INPUT_VERSION" ]; then
+                hold 'site SHA and version must match the approved pair'
+                exit 1
+              fi
+              printf 'mode=site\nsha=%s\nversion=%s\n' "$INPUT_SHA" "$INPUT_VERSION" >> "$GITHUB_OUTPUT"
+              ;;
+            repository_dispatch)
+              version="${RELEASE_TAG#v}"
+              if ! [[ "$version" =~ $stable ]]; then
+                hold 'stable release version required'
+                exit 1
+              fi
+              printf 'mode=release\nversion=%s\n' "$version" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
   deploy:
     name: Deploy to floor.io
+    needs: request
+    if: needs.request.outputs.mode != ''
+    # Held requests never take a slot. Keep pending stable releases queued.
+    concurrency:
+      group: deploy-production
+      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 18
 
     steps:
-      # The version is interpolated into the server's shell, so only a plain
-      # semver gets through. Empty (a push or a manual run) means npm latest.
-      - name: Check the requested version
-        id: version
-        env:
-          REQUESTED: ${{ github.event.client_payload.version }}
-        run: |
-          version="${REQUESTED#v}"
-          if [ -n "$version" ] && ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::not a plain semver: $REQUESTED"
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
       - name: Deploy via SSH
         uses: appleboy/ssh-action@v1
         env:
-          VLIST_VERSION: ${{ steps.version.outputs.version }}
+          DEPLOY_MODE: ${{ needs.request.outputs.mode }}
+          REQUESTED_SHA: ${{ needs.request.outputs.sha }}
+          VLIST_VERSION: ${{ needs.request.outputs.version }}
+          BOOTSTRAP_SHA: ${{ vars.PRODUCTION_BOOTSTRAP_SHA }}
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
           port: ${{ secrets.SERVER_PORT }}
-          envs: VLIST_VERSION
+          envs: DEPLOY_MODE,REQUESTED_SHA,VLIST_VERSION,BOOTSTRAP_SHA
           command_timeout: 16m
           script: |
             set -e
@@ -67,6 +113,49 @@ jobs:
 
             APP_DIR="/home/floor/vlist.io"
             cd "$APP_DIR"
+
+            # Resolve the site target before touching the live deployment.
+            hold() {
+              printf 'site redeploy held: %s\n' "$1" >&2
+              exit 1
+            }
+            select_site() {
+              site_record="$(git rev-parse --git-path deploy-site-sha)"
+              bootstrap_sha=''
+              if [ ! -e "$site_record" ]; then
+                [[ "$BOOTSTRAP_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+                  [ "$BOOTSTRAP_SHA" = "$(git rev-parse HEAD)" ] ||
+                  hold 'verified bootstrap SHA does not match the checkout'
+                bootstrap_sha="$BOOTSTRAP_SHA"
+              fi
+              case "$DEPLOY_MODE" in
+                release)
+                  # A failed manual deploy can move HEAD without a successful reload.
+                  site_sha="$bootstrap_sha"
+                  if [ -z "$site_sha" ]; then site_sha="$(cat "$site_record")"; fi
+                  live_version="$(bun -p 'require("./node_modules/vlist/package.json").version')" ||
+                    hold 'installed vlist version unavailable'
+                  stable='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+                  [[ "$live_version" =~ $stable ]] || hold 'installed vlist version unavailable'
+                  if [ "$VLIST_VERSION" != "$live_version" ] &&
+                     [ "$(printf '%s\n' "$VLIST_VERSION" "$live_version" | sort -V | tail -n 1)" = "$live_version" ]; then
+                    hold 'stable release superseded by installed version'
+                  fi
+                  ;;
+                site) site_sha="$REQUESTED_SHA" ;;
+                *) hold 'unsupported deploy request' ;;
+              esac
+            }
+            verify_site_commit() {
+              [[ "$1" =~ ^[0-9a-f]{40}$ ]] &&
+                [ "$(git cat-file -t "$1" 2>/dev/null)" = commit ] &&
+                git merge-base --is-ancestor "$1" FETCH_HEAD ||
+                hold 'site SHA is not a verified main commit'
+            }
+            record_site_sha() {
+              printf '%s\n' "$1" > "$site_record.tmp"
+              mv -f "$site_record.tmp" "$site_record"
+            }
 
             echo "📦 Deploying vlist.io..."
 
@@ -232,6 +321,7 @@ jobs:
             }
 
             recover_live_path
+            select_site
             cat > .deploy-swap.ts <<'DEPLOY_SWAP'
             import { lstatSync, readdirSync, readlinkSync, symlinkSync, mkdirSync, linkSync, copyFileSync, renameSync } from "node:fs";
             import { join } from "node:path";
@@ -301,31 +391,32 @@ jobs:
             bun install --frozen-lockfile
             bun run build
 
-            # A release dispatch names its version. The registry serves a fresh
-            # publish minutes late, so wait for it rather than install the
-            # previous one. A push or a manual run takes npm latest, as before.
+            # Both deploy routes name the exact library version. The registry
+            # can serve a fresh publish minutes late, so wait for that version.
             # Wait on the abbreviated manifest — the view bun install resolves
             # from. It can lag the full manifest `npm view` reads: on 3.3.1,
             # npm view saw the version and bun install still did not.
-            VLIST_SPEC="latest"
-            if [ -n "$VLIST_VERSION" ]; then
-              VLIST_SPEC="$VLIST_VERSION"
-              for attempt in $(seq 1 60); do
-                if curl -sf -H "Accept: application/vnd.npm.install-v1+json" https://registry.npmjs.org/vlist | grep -qF "\"$VLIST_VERSION\""; then
-                  break
-                fi
-                if [ "$attempt" = 60 ]; then
-                  echo "❌ npm does not serve vlist@$VLIST_VERSION after 10 minutes"
-                  exit 1
-                fi
-                sleep 10
-              done
-            fi
+            VLIST_SPEC="$VLIST_VERSION"
+            for attempt in $(seq 1 60); do
+              if curl -sf -H "Accept: application/vnd.npm.install-v1+json" https://registry.npmjs.org/vlist | grep -qF "\"$VLIST_VERSION\""; then
+                break
+              fi
+              if [ "$attempt" = 60 ]; then
+                echo "❌ npm does not serve vlist@$VLIST_VERSION after 10 minutes"
+                exit 1
+              fi
+              sleep 10
+            done
 
-            # Pull latest vlist.io
+            # Use the approved site commit selected above for this deployment.
             cd $APP_DIR
             git fetch origin main
-            git reset --hard origin/main
+            verify_site_commit "$site_sha"
+            if [ -n "$bootstrap_sha" ]; then
+              verify_site_commit "$bootstrap_sha"
+              record_site_sha "$bootstrap_sha"
+            fi
+            git reset --hard "$site_sha"
 
             # The demo photos are their own repository, served from PHOTOS_DIR
             # (next to this checkout, outside it). Clone it the first time,
@@ -434,6 +525,7 @@ jobs:
               echo "❌ pm2 reload failed; keeping $generation and $prev_target"
               exit 1
             fi
+            record_site_sha "$site_sha"
 
             # The new workers are serving and every old worker is gone. Retire
             # generations older than the one before the current one; the
@@ -467,9 +559,9 @@ jobs:
       # of reporting success.
       - name: Verify the live version
         env:
-          REQUESTED: ${{ steps.version.outputs.version }}
+          REQUESTED: ${{ needs.request.outputs.version }}
         run: |
-          expected="${REQUESTED:-$(npm view vlist version)}"
+          expected="$REQUESTED"
           for attempt in $(seq 1 12); do
             if curl -sf https://vlist.io | grep -qF "v$expected"; then
               echo "✅ vlist.io serves vlist $expected"
