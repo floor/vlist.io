@@ -7,8 +7,10 @@ import { join, resolve } from "path";
 interface Step { name?: string; uses?: string; run?: string; env?: Record<string, string>; with?: Record<string, string> }
 interface Workflow {
   on: Record<string, { types?: string[]; branches?: string[] } | null>;
-  concurrency?: { group?: string; "cancel-in-progress"?: boolean };
-  jobs: Record<string, { steps: Step[] }>;
+  jobs: Record<string, {
+    steps: Step[];
+    concurrency?: { group?: string; "cancel-in-progress"?: boolean };
+  }>;
 }
 
 const workflow = Bun.YAML.parse(
@@ -43,8 +45,8 @@ describe("production deploy follows vlist releases", () => {
   });
 
   test("a release dispatch and a vlist.io push queue instead of colliding", () => {
-    expect(workflow.concurrency?.group).toBe("deploy-production");
-    expect(workflow.concurrency?.["cancel-in-progress"]).toBe(false);
+    expect(workflow.jobs.deploy.concurrency?.group).toBe("deploy-production");
+    expect(workflow.jobs.deploy.concurrency?.["cancel-in-progress"]).toBe(false);
   });
 
   test("the released version is installed exactly, once the registry serves it", () => {

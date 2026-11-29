@@ -16,17 +16,24 @@ on:
   repository_dispatch:
     types: [vlist-released]
 
-  # Allow manual trigger from Actions tab
   workflow_dispatch:
-
-# A vlist release and a vlist.io push can fire close together. Queue instead
-# of cancelling: an in-flight SSH deploy must not be aborted mid-run.
-concurrency:
-  group: deploy-production
-  cancel-in-progress: false
+    inputs:
+      snapshot:
+        description: Benchmark snapshot phase on the reviewed snapshot ref (before or after)
+        required: false
+        type: string
+      expected_sha:
+        description: Full reviewed workflow SHA for a benchmark snapshot
+        required: false
+        type: string
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || (inputs.snapshot == '' && inputs.expected_sha == ''))
+    # Keep the production queue independent of read-only requests.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
     name: Deploy to floor.io
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -479,3 +486,43 @@ jobs:
           done
           echo "::error::vlist.io does not show v$expected two minutes after the deploy"
           exit 1
+
+
+  snapshot:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feat/benchmark-snapshot'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Validate reviewed snapshot request
+        id: snapshot_request
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_REF: ${{ github.ref }}
+          EVENT_SHA: ${{ github.sha }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          SNAPSHOT_PHASE: ${{ inputs.snapshot }}
+        run: |
+          export LC_ALL=C
+          if [[ "$EVENT_NAME" != workflow_dispatch || "$EVENT_REF" != refs/heads/feat/benchmark-snapshot ||
+                ! "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ || "$EXPECTED_SHA" != "$EVENT_SHA" ||
+                ( "$SNAPSHOT_PHASE" != before && "$SNAPSHOT_PHASE" != after ) ]]; then
+            printf 'Snapshot request rejected.\n'
+            exit 1
+          fi
+          printf 'phase=%s\nsha=%s\n' "$SNAPSHOT_PHASE" "$EVENT_SHA" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.snapshot_request.outputs.sha }}
+          persist-credentials: false
+      - name: Capture private benchmark snapshot
+        env:
+          SNAPSHOT_PHASE: ${{ steps.snapshot_request.outputs.phase }}
+          SNAPSHOT_SHA: ${{ steps.snapshot_request.outputs.sha }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+        run: bash scripts/benchmark-snapshot-ssh.sh
