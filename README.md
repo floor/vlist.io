@@ -207,16 +207,15 @@ Production is deployed via GitHub Actions:
 
 | Environment | URL | Branch | Trigger |
 |-------------|-----|--------|---------|
-| **Production** | [vlist.io](https://vlist.io) | `main` | Push to `main`, a vlist release dispatch, or a manual run |
+| **Production** | [vlist.io](https://vlist.io) | Approved site commit | Approved push or manual request, or a stable vlist release dispatch |
 
 **Stack:** Bun → PM2 → nginx → Cloudflare
 
 ### Production (`vlist.io`)
 
-1. Merge a PR into `main`, or a stable vlist release sends `vlist-released`
-2. `.github/workflows/deploy.yml` triggers
-3. SSHs into server, pulls `main`, installs the dispatched vlist version (npm `latest` on a push or manual run), builds, reloads PM2
-4. Purges Cloudflare edge cache
+Set the repository variable `PRODUCTION_RELEASE_PAIR` to the approved `<full site SHA> <stable vlist version>` before requesting a site deploy. A push to `main` without a matching release line appears as held in Actions. For a manual run, supply the same pair in Deploy on `main`, or run `bun run deploy <full site SHA> <stable vlist version>` with a GitHub CLI that returns the created run URL.
+
+Deploy stages the requested dependencies and assets. Confined benchmark checks protect the live SQLite database before and after an activation. Promotion requires matching historical digests, nondecreasing counts, two verified workers, and successful purge and edge checks. A failed postcheck restores the previous app, assets and dependencies against the current database. Actions reports fixed hold reasons and capacity warnings.
 
 ### Server Layout
 
@@ -228,7 +227,7 @@ Production is deployed via GitHub Actions:
 
 ### Release Deploy
 
-A stable `vlist` release publishes to npm and sends a `vlist-released` `repository_dispatch`; `deploy.yml` installs that exact version, so production follows the released library without a vlist.io change.
+A stable `vlist` release publishes to npm and sends a `vlist-released` `repository_dispatch`. Deploy installs that exact version on the recorded live site SHA. A routine refresh uses the standing release approval, even while newer site changes are held on `main`. The failed Actions run and its summary record held releases. Rerun the original request to keep its exact version. A newer release already live takes precedence over a delayed older request.
 
 **First-time server setup:**
 
@@ -252,7 +251,7 @@ bash scripts/setup-server.sh
 
 | Package | Purpose |
 |---------|---------|
-| `vlist` | The library being documented (`file:../vlist` locally, `latest` in production); its `vlist/vue`, `vlist/svelte`, `vlist/solid` and `vlist/react` entries drive the multi-framework examples |
+| `vlist` | The library being documented (`file:../vlist` locally, an exact stable version in production); its `vlist/vue`, `vlist/svelte`, `vlist/solid` and `vlist/react` entries drive the multi-framework examples |
 | `eta` | HTML templating for server-rendered pages |
 | `marked` | Markdown to HTML rendering |
 | `mongodb` | Data storage |

@@ -1,481 +1,261 @@
-# GitHub Actions — Deploy vlist.io to floor.io
-# Triggers on push to main branch, on a vlist release, or by hand.
-# repository_dispatch runs the default branch's copy of this workflow; main is the default branch.
-# SSHs into the server and runs deploy commands
-# After deploy, purges Cloudflare edge cache so users get fresh content
-
 name: Deploy
 
 on:
   push:
     branches: [main]
-
-  # Sent by vlist's publish workflow after a stable release is on npm, with
-  # the tag in client_payload.version. Without it, production kept serving
-  # the version installed at its last push or manual run.
   repository_dispatch:
     types: [vlist-released]
-
-  # Allow manual trigger from Actions tab
   workflow_dispatch:
+    inputs:
+      site_sha:
+        description: Full approved site commit SHA
+        type: string
+        required: true
+      version:
+        description: Exact approved stable library version
+        type: string
+        required: true
 
-# A vlist release and a vlist.io push can fire close together. Queue instead
-# of cancelling: an in-flight SSH deploy must not be aborted mid-run.
-concurrency:
-  group: deploy-production
-  cancel-in-progress: false
+permissions:
+  contents: read
 
 jobs:
+  request:
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.request.outputs.mode }}
+      sha: ${{ steps.request.outputs.sha }}
+      version: ${{ steps.request.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check release request
+        id: request
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_REF: ${{ github.ref }}
+          EVENT_SHA: ${{ github.sha }}
+          REQUEST_SHA: ${{ inputs.site_sha }}
+          REQUEST_VERSION: ${{ inputs.version }}
+          DISPATCH_VERSION: ${{ github.event.client_payload.version }}
+          APPROVED_PAIR: ${{ vars.PRODUCTION_RELEASE_PAIR }}
+        run: bash scripts/production-request.sh
+
   deploy:
     name: Deploy to floor.io
+    needs: request
+    if: github.ref == 'refs/heads/main' && (needs.request.outputs.mode == 'site' || needs.request.outputs.mode == 'release')
+    concurrency:
+      group: deploy-production
+      queue: max
+      cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 18
-
+    timeout-minutes: 55
     steps:
-      # The version is interpolated into the server's shell, so only a plain
-      # semver gets through. Empty (a push or a manual run) means npm latest.
-      - name: Check the requested version
-        id: version
-        env:
-          REQUESTED: ${{ github.event.client_payload.version }}
-        run: |
-          version="${REQUESTED#v}"
-          if [ -n "$version" ] && ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::not a plain semver: $REQUESTED"
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1
-        env:
-          VLIST_VERSION: ${{ steps.version.outputs.version }}
+      - uses: actions/checkout@v6
         with:
-          host: ${{ secrets.SERVER_HOST }}
-          username: ${{ secrets.SERVER_USER }}
-          key: ${{ secrets.SERVER_SSH_KEY }}
-          port: ${{ secrets.SERVER_PORT }}
-          envs: VLIST_VERSION
-          command_timeout: 16m
-          script: |
-            set -e
-
-            # Set up PATH explicitly (avoid sourcing .zshrc — it fails
-            # in non-interactive SSH sessions due to prompt/completion setup)
-            export PATH="$HOME/.bun/bin:$HOME/bin:$HOME/.local/share/fnm:$PATH"
-            eval "$(fnm env)"
-
-            APP_DIR="/home/floor/vlist.io"
-            cd "$APP_DIR"
-
-            echo "📦 Deploying vlist.io..."
-
-            # The live path is node_modules/vlist: src/server/config.ts resolves
-            # it with realpathSync at startup, so a running worker keeps the
-            # generation it started with until pm2 reload. node_modules is
-            # therefore a link to a generation directory, and publishing is one
-            # rename over that link: rename(2) replaces the link atomically, and
-            # the one-time conversion of today's real directory swaps it with a
-            # hardlink copy in one renameat2(RENAME_EXCHANGE) (renamex_np on
-            # Darwin, where the regression harness runs). A pair of renames
-            # leaves the path absent between them; a killed run proved that is
-            # not safe. Recovery therefore runs before the helper that writes
-            # the live path is even created, and restores an absent path with
-            # one rename of its own.
-
-            # A live tree is one whose package.json is readable through the
-            # node_modules path — the same path the server opened at startup.
-            live_ok() { [ -f node_modules/vlist/package.json ]; }
-
-            # Publish a generation as the live link in one rename. The temp
-            # link is created under a name no reader uses; the rename then
-            # replaces the old link with the new one atomically.
-            publish_link() {
-              ln -s "$1" .deploy-link.tmp
-              bun "$APP_DIR/.deploy-swap.ts" swap .deploy-link.tmp node_modules
-            }
-
-            # Put a complete tree at the live path with one rename. Only called
-            # while the path is absent or dangling, so no readable tree is lost;
-            # an incomplete real directory is refused rather than replaced. It
-            # uses no helper, because it must run before one exists.
-            adopt_live() {
-              if [ -e node_modules ] && [ ! -L node_modules ]; then
-                echo "❌ cannot restore node_modules over an incomplete directory"
-                exit 1
-              fi
-              rm -f node_modules
-              mv "$1" node_modules
-            }
-
-            # Repair whatever a killed run left BEFORE any fetch, install or
-            # build can fail. A run killed during install leaves a partial side
-            # directory; during the exchange, the old tree at the temp name or
-            # a dangling temp link; under the old script, the tree in
-            # .deploy-prev with no node_modules. It runs before the swap helper
-            # is written and uses only shell commands.
-            recover_live_path() {
-              rm -rf .deploy-probe
-              if live_ok; then
-                # The live path is valid. Leftovers are unreferenced: an old
-                # tree at the temp name (cleanup died after an exchange), or a
-                # temp link from a publication that never happened.
-                if [ -L .deploy-link.tmp ]; then rm -f .deploy-link.tmp; else rm -rf .deploy-link.tmp; fi
-                return 0
-              fi
-              # The live path is absent or dangling. Restore a valid tree before
-              # anything else runs, from the first source that has one.
-              if [ -L .deploy-link.tmp ] && [ -f .deploy-link.tmp/vlist/package.json ]; then
-                adopt_live .deploy-link.tmp
-              elif [ -d .deploy-prev ] && [ -f .deploy-prev/vlist/package.json ]; then
-                # The old script's swap left the previous tree here. The live
-                # path is already absent, so one rename can restore it.
-                adopt_live .deploy-prev
-              else
-                newest=""
-                for candidate in .deploy-nodes/*; do
-                  [ -f "$candidate/vlist/package.json" ] || continue
-                  newest="$candidate"
-                done
-                if [ -n "$newest" ]; then
-                  ln -s "$newest" .deploy-link.tmp
-                  adopt_live .deploy-link.tmp
-                else
-                  echo "❌ node_modules is gone and no generation can restore it"
-                  exit 1
-                fi
-              fi
-              if ! live_ok; then
-                echo "❌ recovery did not restore node_modules/vlist"
-                exit 1
-              fi
-              rm -f .deploy-link.tmp
-            }
-
-            # One-time conversion of today's real node_modules directory to the
-            # link layout. A hardlink copy is complete before the exchange, so
-            # both names hold a full tree; the exchange then swaps them in one
-            # syscall. A kill at any step leaves either the original layout
-            # untouched, an unreferenced hardlink copy, or the link layout
-            # already in place — never a missing live path.
-            migrate_to_link() {
-              if [ -L node_modules ]; then return 0; fi
-              if [ ! -d node_modules ] || ! live_ok; then
-                echo "❌ cannot migrate: node_modules is not a complete live tree"
-                exit 1
-              fi
-              mkdir -p .deploy-nodes
-              stamp="$(date -u +%Y%m%dT%H%M%SZ)-$$"
-              generation=".deploy-nodes/legacy-$stamp"
-              partial="$generation.partial"
-              rm -rf "$partial"
-              bun "$APP_DIR/.deploy-swap.ts" hardlink node_modules "$partial"
-              mv "$partial" "$generation"
-              ln -s "$generation" .deploy-link.tmp
-              if ! bun "$APP_DIR/.deploy-swap.ts" exchange node_modules .deploy-link.tmp; then
-                rm -f .deploy-link.tmp
-                echo "❌ atomic exchange is unavailable; node_modules was not touched"
-                exit 1
-              fi
-              # The old real directory is now at the temp name. Readers kept a
-              # complete tree at the live path the whole time.
-              rm -rf .deploy-link.tmp
-              if ! live_ok; then
-                echo "❌ migration did not leave a readable live path"
-                exit 1
-              fi
-            }
-
-            # Prove the mechanisms before the install can fail. The exchange is
-            # needed only for the one-time migration; a steady-state server
-            # publishes with rename alone.
-            probe_publication() {
-              mkdir -p .deploy-probe
-              ln -s one .deploy-probe/a
-              ln -s two .deploy-probe/b
-              if ! bun "$APP_DIR/.deploy-swap.ts" swap .deploy-probe/a .deploy-probe/b; then
-                echo "❌ cannot publish node_modules with one rename"
-                exit 1
-              fi
-              if [ ! -L .deploy-probe/b ]; then
-                echo "❌ the rename did not replace the link"
-                exit 1
-              fi
-              rm -rf .deploy-probe
-              if [ ! -L node_modules ]; then
-                mkdir -p .deploy-probe/dir
-                ln -s .deploy-probe/dir .deploy-probe/link
-                if ! bun "$APP_DIR/.deploy-swap.ts" exchange .deploy-probe/dir .deploy-probe/link; then
-                  echo "❌ atomic exchange is unavailable on this server's filesystem"
-                  exit 1
-                fi
-                rm -rf .deploy-probe
-              fi
-            }
-
-            # A build failure after publication flips the live link back to the
-            # generation the workers started on, removes the unused new
-            # generation, and restores the manifest.
-            rollback() {
-              previous="$1"
-              new_generation="$2"
-              if ! publish_link "$previous"; then
-                echo "❌ build failed and the live link could not be rolled back; keeping both generations"
-                rm -rf .deploy-next .deploy-link.tmp
-                git checkout -- package.json
-                exit 1
-              fi
-              rm -rf "$new_generation" .deploy-next .deploy-link.tmp
-              git checkout -- package.json
-              echo "❌ build failed after publication; the live link is back on $previous"
-              exit 1
-            }
-
-            recover_live_path
-            cat > .deploy-swap.ts <<'DEPLOY_SWAP'
-            import { lstatSync, readdirSync, readlinkSync, symlinkSync, mkdirSync, linkSync, copyFileSync, renameSync } from "node:fs";
-            import { join } from "node:path";
-
-            const [cmd, a, b] = process.argv.slice(2);
-
-            async function exchange(from: string, to: string): Promise<boolean> {
-              const { dlopen, FFIType } = await import("bun:ffi");
-              if (process.platform === "linux") {
-                for (const name of ["libc.so.6", "libc.so"]) {
-                  try {
-                    const { symbols } = dlopen(name, {
-                      renameat2: {
-                        args: [FFIType.i32, FFIType.cstring, FFIType.i32, FFIType.cstring, FFIType.u32],
-                        returns: FFIType.i32,
-                      },
-                    });
-                    // AT_FDCWD, RENAME_EXCHANGE: both names remain valid.
-                    return symbols.renameat2(-100, from, -100, to, 2) === 0;
-                  } catch {}
-                }
-                return false;
-              }
-              try {
-                const { symbols } = dlopen("/usr/lib/libSystem.B.dylib", {
-                  renamex_np: { args: [FFIType.cstring, FFIType.cstring, FFIType.u32], returns: FFIType.i32 },
-                });
-                // RENAME_SWAP: atomic, and source and target may differ in type.
-                return symbols.renamex_np(from, to, 2) === 0;
-              } catch {
-                return false;
-              }
-            }
-
-            function hardlink(src: string, dst: string): void {
-              const stat = lstatSync(src);
-              if (stat.isSymbolicLink()) return symlinkSync(readlinkSync(src), dst);
-              if (stat.isDirectory()) {
-                mkdirSync(dst, { recursive: true });
-                for (const entry of readdirSync(src)) hardlink(join(src, entry), join(dst, entry));
-                return;
-              }
-              if (stat.isFile()) {
-                try { linkSync(src, dst); } catch { copyFileSync(src, dst); }
-                return;
-              }
-              throw new Error("cannot copy " + src);
-            }
-
-            switch (cmd) {
-              case "exchange": if (!(await exchange(a, b))) process.exit(1); break;
-              case "swap": renameSync(a, b); break;
-              case "hardlink": hardlink(a, b); break;
-              default: console.error("usage: exchange|swap|hardlink"); process.exit(2);
-            }
-            DEPLOY_SWAP
-            probe_publication
-            migrate_to_link
-            git checkout -- package.json
-
-            # Pull the released vlist (used by file browser API + staleness check).
-            # main is the released line; staging is the frozen 2.x maintenance branch.
-            VLIST_DIR="/home/floor/vlist"
-            cd $VLIST_DIR
-            git fetch origin main
-            git reset --hard origin/main
-            bun install --frozen-lockfile
-            bun run build
-
-            # A release dispatch names its version. The registry serves a fresh
-            # publish minutes late, so wait for it rather than install the
-            # previous one. A push or a manual run takes npm latest, as before.
-            # Wait on the abbreviated manifest — the view bun install resolves
-            # from. It can lag the full manifest `npm view` reads: on 3.3.1,
-            # npm view saw the version and bun install still did not.
-            VLIST_SPEC="latest"
-            if [ -n "$VLIST_VERSION" ]; then
-              VLIST_SPEC="$VLIST_VERSION"
-              for attempt in $(seq 1 60); do
-                if curl -sf -H "Accept: application/vnd.npm.install-v1+json" https://registry.npmjs.org/vlist | grep -qF "\"$VLIST_VERSION\""; then
-                  break
-                fi
-                if [ "$attempt" = 60 ]; then
-                  echo "❌ npm does not serve vlist@$VLIST_VERSION after 10 minutes"
-                  exit 1
-                fi
-                sleep 10
-              done
-            fi
-
-            # Pull latest vlist.io
-            cd $APP_DIR
-            git fetch origin main
-            git reset --hard origin/main
-
-            # The demo photos are their own repository, served from PHOTOS_DIR
-            # (next to this checkout, outside it). Clone it the first time,
-            # fast-forward it after. A failure, or a missing directory, is
-            # logged and the deploy continues: every picture's chain falls back
-            # to the picsum URL and then to its committed SVG.
-            PHOTOS_DIR="/home/floor/vlist-io-photos"
-            echo "🖼  Syncing the photo set into $PHOTOS_DIR..."
-            if [ ! -d "$PHOTOS_DIR" ]; then
-              if git clone --depth 1 https://github.com/floor/vlist-io-photos "$PHOTOS_DIR"; then
-                echo "✅ photo set cloned"
-              else
-                echo "⚠️  photo set clone failed; pages fall back to picsum/SVG"
-              fi
-            elif git -C "$PHOTOS_DIR" fetch --depth 1 origin main && git -C "$PHOTOS_DIR" merge --ff-only FETCH_HEAD; then
-              echo "✅ photo set up to date"
-            else
-              echo "⚠️  photo set update failed; keeping the copy already there"
-            fi
-
-            # Replace file: dependencies with npm registry versions BEFORE building
-            # (file: paths are for local dev only — they don't exist on the server)
-            echo "🔗 Resolving production dependencies (vlist@$VLIST_SPEC)..."
-            sed -i "s|\"vlist\": \"file:../vlist\"|\"vlist\": \"$VLIST_SPEC\"|" package.json
-
-            # Install into a side directory, not into node_modules: 3.3.1's
-            # deploy deleted the live tree before a fallible install, the
-            # install then failed, and the pm2 processes served /dist/* from a
-            # path that no longer existed. The live path must stay present for
-            # the whole install, which can take minutes with the retry backoff.
-            #
-            # A killed run can only leave a partial tree in .deploy-next: the
-            # live tree is node_modules, never the side directory.
-            rm -rf .deploy-next
-            mkdir -p .deploy-next
-            cp package.json .deploy-next/package.json
-            if [ -f bun.lock ]; then
-              cp bun.lock .deploy-next/bun.lock
-            fi
-            if [ -f bun.lockb ]; then
-              cp bun.lockb .deploy-next/bun.lockb
-            fi
-            # Keep the install settings (React peer dedupe) from bunfig.toml.
-            if [ -f bunfig.toml ]; then
-              cp bunfig.toml .deploy-next/bunfig.toml
-            fi
-            # The registry can still lag after the wait, so retry with the same
-            # bounded backoff (10 s, 20 s, … 50 s), bypassing bun's manifest
-            # cache, then fail rather than build on the previous version.
-            install_ok=0
-            for try in $(seq 1 6); do
-              if ( cd .deploy-next && bun install --force --no-cache ); then
-                install_ok=1
-                break
-              fi
-              if [ "$try" != 6 ]; then
-                sleep $((try * 10))
-              fi
-            done
-            if [ "$install_ok" != 1 ]; then
-              echo "❌ bun install could not resolve vlist@$VLIST_SPEC after 6 attempts"
-              # The live tree was never touched: drop the side directory and
-              # restore the manifest, then fail before anything is published.
-              rm -rf .deploy-next
-              git checkout -- package.json
-              exit 1
-            fi
-
-            # The install succeeded: move the side tree to a new generation.
-            # No reader looks at this name, so this rename is not a publication.
-            mkdir -p .deploy-nodes
-            generation=".deploy-nodes/vlist-$VLIST_SPEC-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-            mv .deploy-next/node_modules "$generation"
-            if [ ! -L node_modules ]; then
-              echo "❌ node_modules is not a generation link; refusing to publish"
-              rm -rf "$generation" .deploy-next
-              git checkout -- package.json
-              exit 1
-            fi
-            prev_target="$(readlink node_modules)"
-
-            # Publish the new generation in one rename. The previous generation
-            # stays where it is: the workers started on it keep reading it until
-            # pm2 reload has completed.
-            if ! publish_link "$generation"; then
-              echo "❌ publishing the new generation failed; the live link was not replaced"
-              rm -rf "$generation" .deploy-next .deploy-link.tmp
-              git checkout -- package.json
-              exit 1
-            fi
-
-            # Build sandbox examples and benchmarks against the tree just
-            # installed: the build resolves vlist from node_modules.
-            if ! bun run build:examples; then rollback "$prev_target" "$generation"; fi
-            if ! bun run build:bench; then rollback "$prev_target" "$generation"; fi
-
-            # Restore package.json (keep git clean for next pull)
-            git checkout -- package.json
-
-            # Restart PM2 process. If this fails, the old workers may still be
-            # on the previous generation while some new ones may have started:
-            # keep both until a later successful reload retires the older one.
-            if ! (pm2 reload vlist.io --update-env || pm2 start ecosystem.config.cjs); then
-              rm -rf .deploy-next
-              git checkout -- package.json
-              echo "❌ pm2 reload failed; keeping $generation and $prev_target"
-              exit 1
-            fi
-
-            # The new workers are serving and every old worker is gone. Retire
-            # generations older than the one before the current one; the
-            # previous generation stays until the next successful reload.
-            current_name="$(basename "$(readlink node_modules)")"
-            prev_name="$(basename "$prev_target")"
-            for candidate in .deploy-nodes/*; do
-              [ -e "$candidate" ] || continue
-              name="$(basename "$candidate")"
-              if [ "$name" = "$current_name" ] || [ "$name" = "$prev_name" ]; then
-                continue
-              fi
-              rm -rf "$candidate"
-            done
-            rm -rf .deploy-prev .deploy-next .deploy-probe .deploy-link.tmp
-            rm -f .deploy-swap.ts
-
-            echo "✅ Deployed successfully"
-
-      - name: Purge Cloudflare cache
-        run: |
-          curl -sf -X POST \
-            "https://api.cloudflare.com/client/v4/zones/${{ secrets.CF_ZONE_ID }}/purge_cache" \
-            -H "Authorization: Bearer ${{ secrets.CF_API_TOKEN }}" \
-            -H "Content-Type: application/json" \
-            --data '{"purge_everything":true}'
-          echo "🧹 Cloudflare cache purged"
-
-      # The site shows the version of the vlist it serves (dist/version.json of
-      # the installed package). A deploy that left it behind fails here instead
-      # of reporting success.
-      - name: Verify the live version
+          persist-credentials: false
+      - name: Inspect pending activation
+        id: inspect
         env:
-          REQUESTED: ${{ steps.version.outputs.version }}
+          DEPLOY_PHASE: inspect
+          ACTIVATION: ${{ github.run_id }}.${{ github.run_attempt }}
+          WORKFLOW_SHA: ${{ github.sha }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+        run: bash scripts/production-ssh.sh
+
+      - name: Prove takeover is safe
+        id: recovery
+        env:
+          PENDING: ${{ steps.inspect.outputs.pending }}
+          CURRENT: ${{ github.run_id }}.${{ github.run_attempt }}
         run: |
-          expected="${REQUESTED:-$(npm view vlist version)}"
-          for attempt in $(seq 1 12); do
-            if curl -sf https://vlist.io | grep -qF "v$expected"; then
-              echo "✅ vlist.io serves vlist $expected"
+          set -o pipefail
+          if [[ "$PENDING" == none ]]; then exit 0; fi
+          if [[ "$PENDING" =~ ^[0-9]+\.[0-9]+$ && "$PENDING" != "$CURRENT" ]]; then
+            run_id="${PENDING%%.*}"
+            run_attempt="${PENDING#*.}"
+            # Public run metadata needs no token. Hold if the response cannot
+            # prove the exact attempt completed within the request budget.
+            if status="$(curl -q -fsS --connect-timeout 3 --max-time 8 --max-filesize 65536 \
+                "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/$run_attempt" 2>/dev/null |
+                jq -er --arg id "$run_id" --arg attempt "$run_attempt" \
+                  'select((.id | tostring) == $id and (.run_attempt | tostring) == $attempt) | .status | strings' 2>/dev/null)" &&
+               [[ "$status" == completed ]]; then
+              printf 'owner=%s\n' "$PENDING" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            sleep 10
+          fi
+          printf 'hold=previous_attempt_not_proven_complete\n' >> "$GITHUB_OUTPUT"
+          echo 'Previous activation completion could not be proved.'
+          exit 1
+
+      - name: Deploy via SSH
+        id: ssh
+        env:
+          DEPLOY_PHASE: activate
+          ACTIVATION: ${{ github.run_id }}.${{ github.run_attempt }}
+          WORKFLOW_SHA: ${{ github.sha }}
+          DEPLOY_MODE: ${{ needs.request.outputs.mode }}
+          SITE_SHA: ${{ needs.request.outputs.sha }}
+          VLIST_VERSION: ${{ needs.request.outputs.version }}
+          REQUEST_ID: ${{ github.run_id }}
+          BOOTSTRAP_SHA: ${{ vars.PRODUCTION_BOOTSTRAP_SHA }}
+          RECOVER_ACTIVATION: ${{ steps.recovery.outputs.owner }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+        run: bash scripts/production-ssh.sh
+
+      - name: Read deployment outcome
+        id: result
+        env:
+          SSH_RESULT: ${{ steps.ssh.outputs.stdout }}
+          ACTIVATION: ${{ github.run_id }}.${{ github.run_attempt }}
+        run: |
+          marker="$(printf '%s\n' "$SSH_RESULT" | grep -E '^DEPLOY_RESULT (pending|verify|completed) [0-9]+\.[0-9]+ [0-9a-f]{40} ([0-9a-f]{7,40}|-)$' | tail -n 1 || true)"
+          read -r _ outcome attempt sha commit <<< "$marker"
+          if [[ "$attempt" != "$ACTIVATION" ]] ||
+             [[ "$outcome" != completed && "$commit" == - ]] ||
+             [[ "$outcome" == completed && "$commit" != - ]]; then
+            echo "::error::No valid deployment result was returned for this activation."
+            exit 1
+          fi
+          printf 'outcome=%s\nsha=%s\ncommit=%s\n' "$outcome" "$sha" "$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Purge Cloudflare cache
+        if: steps.result.outputs.outcome == 'pending' || steps.result.outputs.outcome == 'verify'
+        id: purge
+        env:
+          CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+        run: |
+          set -o pipefail
+          curl -sf --max-time 15 -X POST \
+            "https://api.cloudflare.com/client/v4/zones/$CF_ZONE_ID/purge_cache" \
+            -H "Authorization: Bearer $CF_API_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data '{"purge_everything":true}' 2>/dev/null | jq -e '.success == true' >/dev/null 2>&1
+
+      - name: Verify released library metadata at the edge
+        if: steps.result.outputs.outcome == 'pending' || steps.result.outputs.outcome == 'verify'
+        id: verify
+        env:
+          EXPECTED_VERSION: ${{ needs.request.outputs.version }}
+          EXPECTED_COMMIT: ${{ steps.result.outputs.commit }}
+        run: |
+          set -o pipefail
+          for attempt in $(seq 1 12); do
+            if curl -fsS --max-time 10 https://vlist.io/dist/version.json 2>/dev/null |
+               jq -e --arg version "$EXPECTED_VERSION" --arg commit "$EXPECTED_COMMIT" \
+                 '.version == $version and .commit == $commit and .released == true' >/dev/null 2>&1; then
+              echo 'Released library verified at the edge.'
+              exit 0
+            fi
+            sleep 5
           done
-          echo "::error::vlist.io does not show v$expected two minutes after the deploy"
+          echo "::error::Edge metadata disagrees with the installed release."
+          exit 1
+
+      - name: Choose deployment disposition
+        id: disposition
+        if: always()
+        env:
+          OUTCOME: ${{ steps.result.outputs.outcome }}
+          SSH: ${{ steps.ssh.outcome }}
+          RESULT: ${{ steps.result.outcome }}
+          PURGE: ${{ steps.purge.outcome }}
+          VERIFY: ${{ steps.verify.outcome }}
+        run: bash scripts/deployment-disposition.sh
+
+      - name: Finalize or restore via SSH
+        id: finish
+        if: always() && (steps.ssh.outcome == 'success' || steps.ssh.outcome == 'failure' || steps.ssh.outcome == 'cancelled')
+        env:
+          DEPLOY_PHASE: finish
+          ACTIVATION: ${{ github.run_id }}.${{ github.run_attempt }}
+          WORKFLOW_SHA: ${{ github.sha }}
+          POSTCHECK: ${{ steps.disposition.outputs.action }}
+          RESULT_SHA: ${{ steps.result.outputs.sha }}
+          RESULT_COMMIT: ${{ steps.result.outputs.commit }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+        run: bash scripts/production-ssh.sh
+
+      - name: Refresh edge after rollback
+        if: always() && (startsWith(steps.finish.outputs.stdout, 'DEPLOY_FINAL restored ') || ((steps.ssh.outputs.recovered == 'true' || steps.finish.outputs.recovered == 'true') && steps.verify.outcome != 'success'))
+        id: restore_edge
+        env:
+          CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+        run: |
+          set -o pipefail
+          curl -sf --max-time 15 -X POST \
+            "https://api.cloudflare.com/client/v4/zones/$CF_ZONE_ID/purge_cache" \
+            -H "Authorization: Bearer $CF_API_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data '{"purge_everything":true}' 2>/dev/null | jq -e '.success == true' >/dev/null 2>&1
+
+      - name: Summarize deployment
+        id: summary
+        if: always()
+        env:
+          CAPACITY_WARNING: ${{ steps.ssh.outputs.warning == 'true' || steps.finish.outputs.warning == 'true' }}
+          HOLD: ${{ steps.finish.outputs.hold || steps.ssh.outputs.hold || steps.recovery.outputs.hold || steps.inspect.outputs.hold }}
+          REASON: ${{ steps.disposition.outputs.reason }}
+          FINAL: ${{ steps.finish.outputs.stdout }}
+          ATTEMPT: ${{ github.run_id }}.${{ github.run_attempt }}
+          RESTORE_EDGE: ${{ steps.restore_edge.outcome }}
+        run: |
+          if [[ "$CAPACITY_WARNING" == true ]]; then
+            printf 'Snapshot capacity warning.\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          read -r marker disposition attempt detail <<< "$FINAL"
+          if [[ -z "$HOLD" && "$marker" == DEPLOY_FINAL && "$attempt" == "$ATTEMPT" ]]; then
+            if [[ "$disposition" == committed && -z "$REASON" ]]; then
+              printf 'Deployment checks passed. Six historical digests matched and row counts did not shrink.\n' >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+
+          case "$HOLD" in
+            bootstrap_evidence_missing) reason="verified legacy site identity unavailable" ;;
+            origin_evidence_missing) reason="origin evidence missing" ;;
+            worker_evidence_missing) reason="two-worker evidence missing" ;;
+            previous_attempt_not_proven_complete) reason="previous activation completion unavailable" ;;
+            rollback_failed) reason="previous generation restoration could not be proved" ;;
+            snapshot_confinement_unavailable) reason="snapshot confinement unavailable" ;;
+            snapshot_capacity_exceeded) reason="snapshot capacity exceeded" ;;
+            snapshot_source_unavailable) reason="read-only WAL source unavailable" ;;
+            snapshot_pressure_exceeded) reason="snapshot pressure or time limit exceeded" ;;
+            snapshot_busy) reason="snapshot lock busy" ;;
+            snapshot_evidence_missing) reason="matching snapshot evidence missing" ;;
+            snapshot_cleanup_failed) reason="confined snapshot cleanup failed" ;;
+            snapshot_check_failed) reason="snapshot integrity or check failed" ;;
+            historical_digest_mismatch) reason="historical digest mismatch" ;;
+            release_superseded) reason="requested release was superseded" ;;
+            reserved_site_path) reason="site revision overlaps reserved production data" ;;
+            release_metadata_mismatch) reason="installed library metadata does not match the requested release" ;;
+            *) reason="deployment or transport evidence unavailable" ;;
+          esac
+          if [[ -z "$HOLD" && "$marker" == DEPLOY_FINAL && "$attempt" == "$ATTEMPT" ]]; then
+            case "$detail:$REASON" in
+              origin-or-worker-evidence-missing:*) reason="origin or two-worker evidence missing" ;;
+              activation-evidence-missing:*) reason="deployment result did not match this activation" ;;
+              *:CDN\ purge\ failed) reason="CDN purge failed" ;;
+              *:edge\ verification\ failed*) reason="edge verification failed or evidence missing" ;;
+              *:activation\ evidence\ is\ missing) reason="activation result missing" ;;
+            esac
+          fi
+          if [[ "$RESTORE_EDGE" == failure ]]; then
+            reason="$reason (edge refresh after rollback failed)"
+          fi
+          printf 'site redeploy held: %s\n' "$reason" >> "$GITHUB_STEP_SUMMARY"
           exit 1
