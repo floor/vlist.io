@@ -207,16 +207,16 @@ Production is deployed via GitHub Actions:
 
 | Environment | URL | Branch | Trigger |
 |-------------|-----|--------|---------|
-| **Production** | [vlist.io](https://vlist.io) | `main` | Push to `main`, a vlist release dispatch, or a manual run |
+| **Production** | [vlist.io](https://vlist.io) | Approved commit on `main` | Stable vlist release dispatch or approved manual run |
 
 **Stack:** Bun → PM2 → nginx → Cloudflare
 
 ### Production (`vlist.io`)
 
-1. Merge a PR into `main`, or a stable vlist release sends `vlist-released`
-2. `.github/workflows/deploy.yml` triggers
-3. SSHs into server, pulls `main`, installs the dispatched vlist version (npm `latest` on a push or manual run), builds, reloads PM2
-4. Purges Cloudflare edge cache
+Pushes to `main` report a hold and never contact the deploy host. To deploy site changes, set the repository variable `PRODUCTION_RELEASE_PAIR` to `<full site SHA> <stable vlist version>` and submit that exact pair in **Deploy** on `main`. The CLI equivalent is `bun run deploy <full site SHA> <stable vlist version>`, using a GitHub CLI that returns the new run URL.
+
+Before cutover, the repository owner sets `PRODUCTION_BOOTSTRAP_SHA` to the full SHA verified against the successful Deploy run for the site then serving production. The first deploy verifies it against the host checkout and current main history and records it before switching commits. Later stable releases use the recorded SHA even if a failed site deploy moved the checkout. A successful PM2 activation updates the record.
+If deployment stops after PM2 reloads but before the new site SHA is recorded, the next stable release rebuilds the previously recorded site commit.
 
 ### Server Layout
 
@@ -228,7 +228,7 @@ Production is deployed via GitHub Actions:
 
 ### Release Deploy
 
-A stable `vlist` release publishes to npm and sends a `vlist-released` `repository_dispatch`; `deploy.yml` installs that exact version, so production follows the released library without a vlist.io change.
+A stable `vlist` release publishes to npm and sends a `vlist-released` `repository_dispatch`. Deploy uses the recorded site commit and the exact dispatched version, independent of site approval. A dispatch older than the installed version holds to prevent a downgrade. For a failed dispatch or exhausted queue, reconcile the exact version in the release payload with the receiver's run and installed version before retrying.
 
 **First-time server setup:**
 

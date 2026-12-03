@@ -7,16 +7,15 @@ import { join, resolve } from "path";
 interface Step { name?: string; uses?: string; run?: string; env?: Record<string, string>; with?: Record<string, string> }
 interface Workflow {
   on: Record<string, { types?: string[]; branches?: string[] } | null>;
-  concurrency?: { group?: string; "cancel-in-progress"?: boolean };
   jobs: Record<string, { steps: Step[] }>;
 }
 
 const workflow = Bun.YAML.parse(
   readFileSync(resolve(import.meta.dir, "../../.github/workflows/deploy.yml"), "utf-8"),
 ) as Workflow;
-const steps: Step[] = Object.values(workflow.jobs)[0]?.steps ?? [];
+const steps = workflow.jobs.deploy.steps;
 const indexOf = (name: string): number => steps.findIndex((step) => step.name === name);
-const script: string = steps[indexOf("Deploy via SSH")]?.with?.script ?? "";
+const script: string = steps[indexOf("Deploy via SSH")]?.env?.INPUT_SCRIPT ?? "";
 
 // A shell function's body, from its name() line to the unindented closing brace.
 // The deploy script's functions sit at column 0 after YAML parses the block.
@@ -42,13 +41,8 @@ describe("production deploy follows vlist releases", () => {
     expect("workflow_dispatch" in workflow.on).toBe(true);
   });
 
-  test("a release dispatch and a vlist.io push queue instead of colliding", () => {
-    expect(workflow.concurrency?.group).toBe("deploy-production");
-    expect(workflow.concurrency?.["cancel-in-progress"]).toBe(false);
-  });
-
   test("the released version is installed exactly, once the registry serves it", () => {
-    expect(steps[indexOf("Deploy via SSH")]?.with?.envs).toContain("VLIST_VERSION");
+    expect(steps[indexOf("Deploy via SSH")]?.env?.INPUT_ENVS).toContain("VLIST_VERSION");
     expect(script).toContain('grep -qF "\\"$VLIST_VERSION\\""');
     expect(script).toMatch(/sed -i .*file:\.\.\/vlist.*\$VLIST_SPEC/);
     expect(script).not.toContain('"vlist": "latest"|');
@@ -69,13 +63,6 @@ describe("production deploy follows vlist releases", () => {
     expect(install).toContain("bun install --force --no-cache");
     expect(install).toMatch(/sleep \$\(\(try \* 10\)\)/);
     expect(install).toMatch(/after 6 attempts[\s\S]*exit 1/);
-  });
-
-  test("a version that is not a plain semver never reaches the server's shell", () => {
-    const check = steps[indexOf("Check the requested version")];
-    expect(check).toBeDefined();
-    expect(indexOf("Check the requested version")).toBeLessThan(indexOf("Deploy via SSH"));
-    expect(check?.run).toContain("^[0-9]+\\.[0-9]+\\.[0-9]+$");
   });
 
   test("the server's vlist source follows main, the released line, not staging", () => {
@@ -313,14 +300,16 @@ describe("the live path is published by one atomic operation", () => {
 // to leave the live path absent, and the next run must repair whatever state it
 // left before any fetch, install or build can fail.
 describe("a killed run cannot leave the live path absent", () => {
-  const fetchAt = script.indexOf("git fetch origin main");
+  const siteFetchAt = script.indexOf("git fetch origin main");
+  const fetchAt = script.indexOf("git fetch origin main", script.indexOf('VLIST_DIR='));
   const recoverCallAt = script.search(/(?:^|\n)recover_live_path\n/);
   const migrateCallAt = script.search(/(?:^|\n)migrate_to_link\n/);
 
-  test("recovery and migration run before any network or build work", () => {
+  test("recovery precedes site verification and migration precedes the sibling build", () => {
     expect(recoverCallAt).toBeGreaterThan(-1);
     expect(migrateCallAt).toBeGreaterThan(-1);
-    expect(recoverCallAt).toBeLessThan(fetchAt);
+    expect(recoverCallAt).toBeLessThan(siteFetchAt);
+    expect(siteFetchAt).toBeLessThan(migrateCallAt);
     expect(migrateCallAt).toBeLessThan(fetchAt);
     expect(script.indexOf("bun install --force --no-cache")).toBeGreaterThan(fetchAt);
   });

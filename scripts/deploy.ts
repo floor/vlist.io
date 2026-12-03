@@ -5,13 +5,15 @@
  * Triggers the GitHub Actions deploy workflow and monitors until complete.
  *
  * Usage:
- *   bun run deploy            # deploy production (main)
+ *   bun run deploy <full site SHA> <stable vlist version>
  */
 
 const REPO = "floor/vlist.io"
 
-if (process.argv.length > 2) {
-  console.error("Usage: bun run deploy")
+const [sha, version, ...extra] = process.argv.slice(2)
+const stable = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/
+if (extra.length || !/^[0-9a-f]{40}$/.test(sha ?? "") || !stable.test(version ?? "")) {
+  console.error("Usage: bun run deploy <full site SHA> <stable vlist version>")
   process.exit(1)
 }
 
@@ -30,57 +32,24 @@ async function run(cmd: string[]): Promise<string> {
 async function main(): Promise<void> {
   console.log(`\nDeploying ${label}...\n`)
 
-  // Trigger workflow
-  const url = await run(["gh", "workflow", "run", workflow, "--repo", REPO])
-  if (url) console.log(url)
-
-  // Wait a moment for the run to register
-  await Bun.sleep(2000)
-
-  // Find the run ID
-  const list = await run([
-    "gh", "run", "list",
-    "--workflow", workflow,
-    "--repo", REPO,
-    "--limit", "1",
-    "--json", "databaseId,status,conclusion",
-  ])
-  const [latest] = JSON.parse(list) as { databaseId: number; status: string; conclusion: string }[]
-  if (!latest) {
-    console.error("Could not find workflow run")
-    process.exit(1)
+  const url = await run(["gh", "workflow", "run", workflow, "--repo", REPO, "--ref", "main",
+    "-f", `site_sha=${sha}`, "-f", `version=${version}`])
+  const prefix = `https://github.com/${REPO}/actions/runs/`
+  const runId = url.slice(prefix.length)
+  if (!url.startsWith(prefix) || !/^[0-9]+$/.test(runId)) {
+    throw new Error("GitHub CLI did not return a run URL. Check Actions for the submitted request.")
   }
+  console.log(url)
 
-  const runId = latest.databaseId
-  console.log(`Run #${runId} — watching...\n`)
-
-  // Poll until complete
-  const start = Date.now()
-  const timeout = 5 * 60 * 1000 // 5 minutes
-
-  while (Date.now() - start < timeout) {
-    const json = await run([
-      "gh", "run", "view", String(runId),
-      "--repo", REPO,
-      "--json", "status,conclusion",
-    ])
-    const { status, conclusion } = JSON.parse(json) as { status: string; conclusion: string }
-
-    if (status === "completed") {
-      if (conclusion === "success") {
-        console.log(`Deployed ${label} successfully.\n`)
-        return
-      }
-      console.error(`Deploy failed (${conclusion}).`)
-      console.error(`https://github.com/${REPO}/actions/runs/${runId}`)
-      process.exit(1)
-    }
-
-    await Bun.sleep(3000)
+  try {
+    await run(["gh", "run", "watch", runId, "--repo", REPO, "--exit-status"])
+  } catch {
+    throw new Error(`Deploy failed. See ${url}`)
   }
-
-  console.error("Timed out waiting for deploy.")
-  process.exit(1)
+  console.log(`Deployed ${label} successfully.\n`)
 }
 
-main()
+main().catch((error: Error) => {
+  console.error(error.message)
+  process.exitCode = 1
+})
