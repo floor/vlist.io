@@ -63,6 +63,29 @@ describe("production deploy follows vlist releases", () => {
     expect(script).toContain("https://registry.npmjs.org/vlist");
   });
 
+  // 3.9.0's first deploy: the abbreviated manifest already listed the version,
+  // and bun install still failed. Cloudflare had cached a 404 for the tarball
+  // (public, max-age=300); all 6 install retries finished inside that window.
+  test("the deploy waits for the exact tarball before bun install", () => {
+    const resetAt = script.lastIndexOf("git reset --hard origin/main");
+    const waitAt = script.indexOf('bash scripts/wait-for-vlist-tarball.sh "$VLIST_VERSION"');
+    const installAt = script.indexOf("bun install --force --no-cache");
+    expect(waitAt).toBeGreaterThan(resetAt);
+    expect(waitAt).toBeLessThan(installAt);
+    const around = script.slice(Math.max(0, waitAt - 120), waitAt + 220);
+    expect(around).toContain('if [ -n "$VLIST_VERSION" ]');
+    expect(around).toContain("rm -rf .deploy-next");
+    expect(around).toContain("git checkout -- package.json");
+    const waiter = readFileSync(resolve(import.meta.dir, "../../scripts/wait-for-vlist-tarball.sh"), "utf-8");
+    expect(waiter).toContain("https://registry.npmjs.org/vlist/-/vlist-${version}.tgz");
+    expect(waiter).toContain("WAIT_INTERVAL:-15");
+    expect(waiter).toContain("WAIT_TIMEOUT:-600");
+    expect(waiter).toContain('[[ "$last" == "200" ]]');
+    const job = Object.values(workflow.jobs)[0] as { "timeout-minutes"?: number };
+    expect(job["timeout-minutes"]).toBeGreaterThanOrEqual(28);
+    expect(steps[indexOf("Deploy via SSH")]?.with?.command_timeout).toBe("26m");
+  });
+
   test("the production install retries with a bounded backoff, then fails", () => {
     const install = script.slice(script.indexOf("Resolving production dependencies"));
     expect(install).toMatch(/for try in \$\(seq 1 6\)/);
