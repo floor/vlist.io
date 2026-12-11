@@ -29,7 +29,9 @@ jobs:
   deploy:
     name: Deploy to floor.io
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    # 18 minutes, plus the 10-minute tarball wait. The SSH command stays
+    # 2 minutes under this so the job outlives the remote command.
+    timeout-minutes: 28
 
     steps:
       # The version is interpolated into the server's shell, so only a plain
@@ -56,7 +58,8 @@ jobs:
           key: ${{ secrets.SERVER_SSH_KEY }}
           port: ${{ secrets.SERVER_PORT }}
           envs: VLIST_VERSION
-          command_timeout: 16m
+          # 16m plus the 10-minute tarball wait below.
+          command_timeout: 26m
           script: |
             set -e
 
@@ -371,6 +374,21 @@ jobs:
             # Keep the install settings (React peer dedupe) from bunfig.toml.
             if [ -f bunfig.toml ]; then
               cp bunfig.toml .deploy-next/bunfig.toml
+            fi
+            # 3.9.0's first deploy: the abbreviated manifest already listed the
+            # version, and every bun install retry still failed. Cloudflare had
+            # cached a 404 for the tarball (public, max-age=300), and all 6
+            # retries finished inside that window. Wait on this machine, the
+            # one that will fetch the tarball, until that exact URL returns
+            # 200. A push or a manual run has no exact version. A failure here
+            # has not published anything: drop the side tree and restore the
+            # manifest, the same as a failed install.
+            if [ -n "$VLIST_VERSION" ]; then
+              if ! bash scripts/wait-for-vlist-tarball.sh "$VLIST_VERSION"; then
+                rm -rf .deploy-next
+                git checkout -- package.json
+                exit 1
+              fi
             fi
             # The registry can still lag after the wait, so retry with the same
             # bounded backoff (10 s, 20 s, … 50 s), bypassing bun's manifest
