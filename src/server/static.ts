@@ -3,7 +3,7 @@
 
 import { existsSync, statSync } from "fs";
 import { join, extname, resolve } from "path";
-import { ROOT, VLIST_ROOT, IS_PROD, PHOTOS_DIR } from "./config";
+import { ROOT, VLIST_ROOT, IS_PROD, PHOTOS_DIR, vlistVersion } from "./config";
 import { CACHE_IMMUTABLE, CACHE_STATIC } from "./cache";
 
 
@@ -224,6 +224,15 @@ export const servePhoto = (pathname: string): Response | null => {
   return serveFile(join(PHOTOS_DIR, "photos", name), pathname);
 };
 
+/** `/dist/v<version>/<file>` — a semantic version, prerelease suffix included
+ *  (`3.11.0-rc.1`), and a file below it. */
+const VERSIONED_DIST_PATH = /^\/dist\/v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\/([^/]+)$/;
+
+export function versionedDistPath(pathname: string): { version: string; file: string } | null {
+  const match = VERSIONED_DIST_PATH.exec(pathname);
+  return match ? { version: match[1]!, file: match[2]! } : null;
+}
+
 export const resolveStatic = (pathname: string): Response | null => {
   if (pathname.startsWith("/photos/")) {
     return servePhoto(pathname);
@@ -248,6 +257,18 @@ export const resolveStatic = (pathname: string): Response | null => {
         return serveFile(srcPath, pathname);
       }
     }
+  }
+
+  // /dist/v<version>/* → the vlist package dist, under a path that names the
+  // version. The entry imports its chunk relatively (`import("./synthetic-driver.js")`)
+  // and a query string is not inherited by that import, so a `?v=` on the entry
+  // alone leaves the chunk at an unversioned, immutable URL: a browser keeps the
+  // old chunk after a release. A path prefix keeps the two in step, and only the
+  // version being served answers (older ones 404 rather than mix).
+  const versioned = versionedDistPath(pathname);
+  if (versioned) {
+    if (versioned.version !== vlistVersion()) return null;
+    return serveFromPackage(VLIST_ROOT, `/dist/${versioned.file}`, pathname);
   }
 
   // /dist/* → vlist package dist directory

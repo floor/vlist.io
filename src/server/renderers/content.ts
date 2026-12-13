@@ -12,6 +12,7 @@ import {
 } from "../config/eta";
 import { replaceSizePlaceholders } from "../size-data";
 import { SITE, IS_PROD } from "./config";
+import { stampAssets } from "../config/assets";
 import {
   loadShell as loadShellBase,
   loadNavigation as loadNavigationBase,
@@ -757,7 +758,7 @@ export function createContentRenderer(config: ContentConfig) {
       CONTENT: versionSwitcher + content,
 
       // Styles & scripts
-      EXTRA_STYLES: '<link rel="stylesheet" href="/styles/content.css" />',
+      EXTRA_STYLES: stampAssets('<link rel="stylesheet" href="/styles/content.css" />'),
       EXTRA_HEAD: "",
       EXTRA_BODY: "",
       MAIN_CLASS: "",
