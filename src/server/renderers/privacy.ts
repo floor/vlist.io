@@ -4,6 +4,7 @@
 import { Eta } from "eta";
 import { resolve } from "path";
 import { readFileSync } from "fs";
+import { stampAssets } from "../config/assets";
 
 import { SITE, IS_PROD } from "./config";
 import { htmlHeaders } from "../cache";
@@ -47,9 +48,8 @@ let pageCache: string | null = null;
 
 function loadTemplate(): string {
   if (!templateCache || !IS_PROD) {
-    templateCache = readFileSync(
-      resolve("src/server/shells/privacy.eta"),
-      "utf-8",
+    templateCache = stampAssets(
+      readFileSync(resolve("src/server/shells/privacy.eta"), "utf-8"),
     );
   }
   return templateCache;

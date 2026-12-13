@@ -2,6 +2,7 @@
 // Base utilities for all renderers - common loading, caching, and sidebar logic
 
 import { readFileSync } from "fs";
+import { stampAssets } from "../config/assets";
 import { resolve } from "path";
 
 // =============================================================================
@@ -54,7 +55,7 @@ export function loadShell(shellPath: string): string {
   const resolvedPath = resolve(shellPath);
 
   if (!shellCache.has(resolvedPath)) {
-    shellCache.set(resolvedPath, readFileSync(resolvedPath, "utf-8"));
+    shellCache.set(resolvedPath, stampAssets(readFileSync(resolvedPath, "utf-8")));
   }
 
   return shellCache.get(resolvedPath)!;

@@ -4,6 +4,7 @@
 import { Eta } from "eta";
 import { join, resolve } from "path";
 import { readFileSync, existsSync } from "fs";
+import { stampAssets } from "../config/assets";
 
 import { SITE, IS_PROD, vlistVersion } from "./config";
 import { VLIST_ROOT } from "../config";
@@ -87,7 +88,7 @@ let pageCacheVersion: string | null = null;
 function loadTemplate(): string {
   if (!templateCache || !IS_PROD) {
     const templatePath = resolve("src/server/shells/homepage.eta");
-    templateCache = readFileSync(templatePath, "utf-8");
+    templateCache = stampAssets(readFileSync(templatePath, "utf-8"));
   }
   return templateCache;
 }
