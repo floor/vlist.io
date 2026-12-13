@@ -9,15 +9,30 @@ describe("stampAssets", () => {
     expect(out).toMatch(/href="\/styles\/ui\.css\?v=[^"]+"/);
   });
 
-  test("versions the library's stylesheet and entry by the package version", () => {
-    const out = stampAssets('<link rel="stylesheet" href="/dist/vlist.css" />\n"vlist": "/dist/index.js",');
+  test("versions the library's stylesheet by the package version", () => {
+    const out = stampAssets('"/dist/vlist.css"');
     expect(out).toMatch(/\/dist\/vlist\.css\?v=[^"]+"/);
-    expect(out).toMatch(/\/dist\/index\.js\?v=[^"]+"/);
     // The two keys are different in kind: a deploy renames the first, a release the second.
     const styles = /\/styles\/ui\.css\?v=([^"]+)/.exec(stampAssets('"/styles/ui.css"'))?.[1];
     const library = /\/dist\/vlist\.css\?v=([^"]+)/.exec(stampAssets('"/dist/vlist.css"'))?.[1];
     expect(styles).toBeString();
     expect(library).toBeString();
+  });
+
+  test("puts the entry under a versioned path, and the import map's prefix with it", () => {
+    const out = stampAssets('"vlist": "/dist/index.js",\n"vlist/": "/dist/",');
+    expect(out).toMatch(/"vlist": "\/dist\/v[0-9.]+\/index\.js"/);
+    expect(out).toMatch(/"vlist\/": "\/dist\/v[0-9.]+\/"/);
+    // A path prefix, not a query: the chunk the entry imports relative to itself
+    // resolves under the same prefix, where a query string would not follow it.
+    expect(out).not.toMatch(/index\.js\?v=/);
+  });
+
+  test("versions every plugin stylesheet the package ships", () => {
+    for (const name of ["vlist", "vlist-table", "vlist-grid", "vlist-carousel", "vlist-search", "vlist-tree", "vlist-masonry", "vlist-extras"]) {
+      const out = stampAssets(`"/dist/${name}.css"`);
+      expect(out).toMatch(new RegExp(`"/dist/${name}\\.css\\?v=[^"]+"`));
+    }
   });
 
   test("leaves a URL that already carries a version alone", () => {
@@ -38,6 +53,6 @@ describe("stampAssets", () => {
       expect(new RegExp(`/styles/${name}\\.css\\?v=[^"]+`).test(shell)).toBe(true);
     }
     expect(/href="\/styles\/[a-z-]+\.css"/.test(shell)).toBe(false);
-    expect(/"vlist": "\/dist\/index\.js"/.test(shell)).toBe(false);
+    expect(/"vlist": "\/dist\/v[0-9.]+\/index\.js"/.test(shell)).toBe(true);
   });
 });

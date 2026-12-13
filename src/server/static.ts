@@ -3,7 +3,7 @@
 
 import { existsSync, statSync } from "fs";
 import { join, extname, resolve } from "path";
-import { ROOT, VLIST_ROOT, IS_PROD, PHOTOS_DIR } from "./config";
+import { ROOT, VLIST_ROOT, IS_PROD, PHOTOS_DIR, vlistVersion } from "./config";
 import { CACHE_IMMUTABLE, CACHE_STATIC } from "./cache";
 
 
@@ -248,6 +248,18 @@ export const resolveStatic = (pathname: string): Response | null => {
         return serveFile(srcPath, pathname);
       }
     }
+  }
+
+  // /dist/v<version>/* → the vlist package dist, under a path that names the
+  // version. The entry imports its chunk relatively (`import("./synthetic-driver.js")`)
+  // and a query string is not inherited by that import, so a `?v=` on the entry
+  // alone leaves the chunk at an unversioned, immutable URL: a browser keeps the
+  // old chunk after a release. A path prefix keeps the two in step, and only the
+  // version being served answers (older ones 404 rather than mix).
+  const versioned = /^\/dist\/v(\d+\.\d+\.\d+)\/(.+)$/.exec(pathname);
+  if (versioned) {
+    if (versioned[1] !== vlistVersion()) return null;
+    return serveFromPackage(VLIST_ROOT, `/dist/${versioned[2]}`, pathname);
   }
 
   // /dist/* → vlist package dist directory

@@ -18,8 +18,14 @@ import { ASSET_VERSION, vlistVersion } from "../config";
 
 /** `/styles/x.css` in an href or a template literal: same deploy, new content. */
 const SITE_ASSETS = /(["'])(\/styles\/[\w.-]+\.css)(?![\w.-]|\?v=)/g;
-/** The library's own files, which move only when the package does. */
-const LIBRARY_ASSETS = /(["'])(\/dist\/vlist\.css|\/dist\/index\.js)(?![\w.-]|\?v=)/g;
+/** The library's own files, which move only when the package does: the entry, and
+ *  the stylesheet of the base plus one per plugin (`vlist-table.css` is 3.10.1's fix). */
+/** The library's stylesheets and entry. Stylesheets take `?v=`; the entry takes a
+ *  `/dist/v<version>/` prefix, so the chunk it imports relatively is versioned too. */
+const LIBRARY_STYLES = /(["'])(\/dist\/vlist(?:-[\w-]+)?\.css)(?![\w.-]|\?v=)/g;
+const LIBRARY_ENTRY = /(["'])\/dist\/index\.js(?![\w.-]|\?v=)/g;
+/** The subpath mapping in the import map (`"vlist/": "/dist/"`). */
+const LIBRARY_PREFIX = /(["'])\/dist\/(?=["'])/g;
 
 /**
  * Add a version to every site and library asset URL in `source` — a template
@@ -29,5 +35,7 @@ const LIBRARY_ASSETS = /(["'])(\/dist\/vlist\.css|\/dist\/index\.js)(?![\w.-]|\?
 export function stampAssets(source: string): string {
   return source
     .replace(SITE_ASSETS, `$1$2?v=${ASSET_VERSION}`)
-    .replace(LIBRARY_ASSETS, `$1$2?v=${vlistVersion()}`);
+    .replace(LIBRARY_STYLES, `$1$2?v=${vlistVersion()}`)
+    .replace(LIBRARY_ENTRY, `$1/dist/v${vlistVersion()}/index.js`)
+    .replace(LIBRARY_PREFIX, `$1/dist/v${vlistVersion()}/`);
 }
