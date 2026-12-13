@@ -78,7 +78,7 @@ like the vanilla builder, so a list bundles only the features it is given.
 | 3.0 | 3.1 | Notes |
 |---|---|---|
 | `vlist-vue` | `vlist/vue` | `useVList(config, plugins)`, `useVListEvent`. |
-| `vlist-svelte` | `vlist/svelte` | `use:vlist={{ config, plugins }}`, `onVListEvent`. The action no longer returns the list's methods: take the list from `onInstance`. |
+| `vlist-svelte` | `vlist/svelte` (or `vlist/svelte/attach` in 3.11+) | `{@attach vlistAttachment(() => ({ config, plugins }))}` for Svelte 5.32+, or `use:vlist={{ config, plugins }}` for Svelte 4 and 5; `onVListEvent`. Take the list from `onInstance`. |
 | `vlist-solidjs` | `vlist/solid` | `createVList(() => config, plugins)`, `createVListEvent`. Alias it beside the core builder: `import { createVList as createSolidVList } from "vlist/solid"`. |
 | `vlist-react` | `vlist/react` | `useVList(config, plugins)`, `useVListEvent`. |
 | Feature fields (`selection: {…}`, `layout: "grid"`, `scrollbar: true`) | Plugins from `vlist` (`[selection({…}), grid({…}), scrollbar()]`) | Plugins are read at mount; `items` changes update the list. |

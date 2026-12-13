@@ -1,12 +1,12 @@
 ---
 created: 2026-05-27
-updated: 2026-10-01
+updated: 2026-12-13
 status: published
 ---
 
 # Frameworks
 
-Vue, Svelte, SolidJS and React each have an entry in the `vlist` package itself: `vlist/vue`, `vlist/svelte`, `vlist/solid` and `vlist/react`. An entry manages the list's lifecycle for you: it creates the list on mount and calls `destroy()` on unmount.
+Vue, Svelte, SolidJS and React each have entries in the `vlist` package itself: `vlist/vue`, `vlist/svelte/attach`, `vlist/svelte`, `vlist/solid` and `vlist/react`. An entry manages the list's lifecycle for you: it creates the list on mount and calls `destroy()` on unmount.
 
 The entries are feature-first, like the vanilla builder. You import plugins from `vlist` and pass them explicitly, so an app only bundles the features it uses. Every entry builds on the core from `vlist` and carries no copy of its own.
 
@@ -14,7 +14,7 @@ The entries are feature-first, like the vanilla builder. You import plugins from
 npm install vlist
 ```
 
-The frameworks are optional peer dependencies: install only the one you use. Requires **vlist ≥ 3.1.0**.
+The frameworks are optional peer dependencies: install only the one you use. Requires **vlist ≥ 3.1.0** (`vlist/svelte/attach` requires **vlist ≥ 3.11.0** and **Svelte ≥ 5.32.0**).
 
 ## Configuration
 
@@ -60,32 +60,49 @@ useVListEvent(instance, "selection:change", ({ selected }) => {
 
 ## Svelte
 
-The Svelte entry is an action. It works in Svelte 4 and 5. It takes an options object with `config`, optional `plugins`, and an optional `onInstance` callback that receives the list:
+For **Svelte 5 (5.32+)**, use the `vlistAttachment` attachment from `vlist/svelte/attach` (requires **vlist ≥ 3.11.0**). Pass a getter returning the options object (`config`, optional `plugins`, optional `onInstance`, and optional `create`) so reactive `config.items` updates call `setItems` in place without rebuilding the list:
 
 ```svelte
 <script>
-import { vlist, onVListEvent } from "vlist/svelte";
-import { scrollbar } from "vlist";
-import "vlist/styles";
+  import { vlistAttachment } from "vlist/svelte/attach";
+  import { grid } from "vlist";
+  import "vlist/styles";
 
-let items = [...];
-
-function ready(list) {
-  onVListEvent(list, "item:click", ({ item }) => console.log(item));
-}
+  let instance;
 </script>
 
-<div use:vlist={{
-  config: {
-    item: { height: 48, template: renderItem },
-    items,
-  },
-  plugins: [scrollbar()],
-  onInstance: ready,
-}} />
+<div
+  style="height: 600px"
+  {@attach vlistAttachment(() => ({
+    config: { items, item: { height: 200, template: renderPhoto } },
+    plugins: [grid({ columns: 4, gap: 16 })],
+    onInstance: (list) => (instance = list),
+  }))}
+/>
 ```
 
-The action returns `{ update, destroy }`, and a change to `config.items` updates the list. Reach the list's methods, such as `scrollToIndex()`, through `onInstance`.
+For **Svelte 4** (or Svelte 5 apps using actions), `vlist/svelte` exports the `use:vlist` action with the exact same options. It is kept in its own entry with no `svelte/attachments` import so Svelte 4 apps never fail module resolution:
+
+```svelte
+<script>
+  import { vlist } from "vlist/svelte";
+  import { grid } from "vlist";
+  import "vlist/styles";
+
+  let instance;
+</script>
+
+<div
+  style="height: 600px"
+  use:vlist={{
+    config: { items, item: { height: 200, template: renderPhoto } },
+    plugins: [grid({ columns: 4, gap: 16 })],
+    onInstance: (list) => (instance = list),
+  }}
+/>
+```
+
+Switching between `use:vlist` and `{@attach vlistAttachment}` is a one-line change. Both entries also export `onVListEvent(list, event, handler)`; reach the list's methods, such as `scrollToIndex()`, through `onInstance`.
 
 ## SolidJS
 
@@ -159,7 +176,7 @@ function MyList({ items }) {
 Each entry ships an event helper that subscribes with automatic cleanup:
 
 - **Vue** — `useVListEvent(instance, event, handler)`
-- **Svelte** — `onVListEvent(list, event, handler)`, which returns an unsubscribe function
+- **Svelte** — `onVListEvent(list, event, handler)` (exported from both `vlist/svelte/attach` and `vlist/svelte`), which returns an unsubscribe function
 - **SolidJS** — `createVListEvent(instance, event, handler)`
 - **React** — `useVListEvent(instanceRef, event, handler)`
 
@@ -172,11 +189,11 @@ The `vlist-vue`, `vlist-svelte`, `vlist-solidjs` and `vlist-react` packages are 
    | Deprecated package | Use |
    | --- | --- |
    | `vlist-vue` | `vlist/vue` |
-   | `vlist-svelte` | `vlist/svelte` |
+   | `vlist-svelte` | `vlist/svelte/attach` (Svelte 5.32+) or `vlist/svelte` (Svelte 4 and 5) |
    | `vlist-solidjs` | `vlist/solid` |
    | `vlist-react` | `vlist/react` |
 
-2. **Features become plugins.** The packages took feature fields in the config and wired the plugins for you. The entries take the plugins themselves: the second argument of `useVList` and `createVList`, or `plugins` next to `config` in the Svelte action. A `plugins` array that sat inside the config moves out the same way.
+2. **Features become plugins.** The packages took feature fields in the config and wired the plugins for you. The entries take the plugins themselves: the second argument of `useVList` and `createVList`, or `plugins` next to `config` in the Svelte attachment or action. A `plugins` array that sat inside the config moves out the same way.
 
    | Config field | Plugin |
    | --- | --- |
@@ -203,4 +220,4 @@ import { scrollbar, selection } from "vlist";
 useVList({ items, item }, [scrollbar(), selection({ mode: "single" })]);
 ```
 
-One more difference in Svelte: the deprecated action also returned the list's methods. The entry's action returns only `{ update, destroy }`, so take the list from `onInstance`.
+One more difference in Svelte: the deprecated action also returned the list's methods. Both `vlistAttachment` and the `vlist` action pass the list through `onInstance`.
