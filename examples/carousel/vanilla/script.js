@@ -2,7 +2,7 @@
 // Demonstrates infinite loop, snap-to-item, variant layouts, and real photos
 
 // The example shell picks native or synthetic. Carousel wrap works in both.
-import { carousel, createVList, rebuild, registerPreset, full } from "vlist";
+import { carousel, carouselKeylines, createVList, rebuild, registerPreset, full } from "vlist";
 import {
   getItems,
   getImageUrl,
@@ -32,7 +32,9 @@ const esc = (s) =>
 // =============================================================================
 
 let currentVariant = "hero";
-let snapEnabled = false;
+const snapControl = document.getElementById("toggle-snap");
+const keylinesControl = document.getElementById("toggle-keylines");
+const wheelControl = document.getElementById("toggle-wheel");
 let currentIndex = 0;
 let list = null;
 let imagesPreloaded = false;
@@ -173,7 +175,7 @@ dotsEl.addEventListener("click", (e) => {
     if (dist < minDist) { minDist = dist; closest = i; }
   });
   currentIndex = closest;
-  list?.goTo(closest, { behavior: "smooth", duration: 400 });
+  list?.goTo(closest, { behavior: "smooth" });
   updateDots();
   updateDetail();
   updateStep();
@@ -254,8 +256,9 @@ function factory() {
     [
       carousel({
         variant: currentVariant,
-        snap: snapEnabled,
-        snapDuration: 400,
+        snap: snapControl.checked,
+        features: keylinesControl.checked ? [carouselKeylines()] : [],
+        wheel: wheelControl.checked,
         initialIndex: currentIndex,
         gap: 8,
       }),
@@ -326,11 +329,11 @@ async function createList() {
 // =============================================================================
 
 document.getElementById("btn-prev").addEventListener("click", () => {
-  list?.prev(1, { behavior: "smooth", duration: 400 });
+  list?.prev(1, { behavior: "smooth" });
 });
 
 document.getElementById("btn-next").addEventListener("click", () => {
-  list?.next(1, { behavior: "smooth", duration: 400 });
+  list?.next(1, { behavior: "smooth" });
 });
 
 // =============================================================================
@@ -352,13 +355,12 @@ document.getElementById("variant-buttons").addEventListener("click", (e) => {
 });
 
 // =============================================================================
-// Snap toggle
+// Carousel options
 // =============================================================================
 
-document.getElementById("toggle-snap").addEventListener("change", (e) => {
-  snapEnabled = e.target.checked;
-  createList();
-});
+for (const control of [snapControl, keylinesControl, wheelControl]) {
+  control.addEventListener("change", createList);
+}
 
 // =============================================================================
 // Init
