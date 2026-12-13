@@ -77,10 +77,10 @@ carousel({
 | `"hero"` | One large item + one small peek item | On by default |
 | `"hero-center"` | One large centered item + two small peek items | On by default |
 | `"multi"` | Multiple visible items: large + medium + small | On by default |
-| `"uncontained"` | Single-size items scroll past the container edge | Optional |
-| `"multi-aspect"` | Variable-width items using native aspect ratios, no layout engine | No |
-| `"free"` | Items of various widths scroll freely, no snap | No |
-| `"static"` | Items use their native size, no layout engine | No |
+| `"uncontained"` | Single-size items scroll past the container edge | On by default |
+| `"multi-aspect"` | Variable-width items using native aspect ratios, no layout engine | On by default |
+| `"free"` | Items of various widths scroll freely by default | Off by default |
+| `"static"` | Items use their native size, no layout engine | On by default |
 
 ## Keylines
 
@@ -261,7 +261,7 @@ Drag along the carousel’s axis with a mouse, finger or pen. A cross-axis touch
 
 Press a moving carousel to catch it. The click that ends a drag or catch is suppressed. With snapping enabled, clicking another slide brings it forward. Several clicks in succession take you to the last slide clicked.
 
-On a snapping carousel, wheel deltas accumulate over one gesture. Even a small turn advances to the first slide in its path, and larger turns can carry it farther. The carousel springs to that target. With `snap: false`, the carousel follows the wheel directly.
+On a snapping carousel, wheel deltas accumulate over one gesture. Even a small turn advances to the first slide in its path, and larger turns can carry it farther. The carousel springs to that target without snapping back to the slide where the gesture started. With `snap: false`, the carousel follows the wheel directly.
 
 ## Compatibility
 

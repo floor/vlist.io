@@ -82,7 +82,7 @@ import type {
 } from "vlist";
 ```
 
-A `CarouselFeature` receives a `CarouselHost` and can supply a `CarouselLayout`. In 3.10.0 only `CarouselFeature` is a named type export at the package root. Use its inferred host and layout types in a custom feature:
+A `CarouselFeature` receives a `CarouselHost` and can supply a `CarouselLayout`. In 3.10.0 the package root exports `CarouselFeature`. To name `CarouselHost` and `CarouselLayout`, derive them from that type.
 
 ```ts
 import type { CarouselFeature } from "vlist";
