@@ -252,7 +252,7 @@ bash scripts/setup-server.sh
 
 | Package | Purpose |
 |---------|---------|
-| `vlist` | The library being documented (`file:../vlist` locally, `latest` in production); its `vlist/vue`, `vlist/svelte`, `vlist/solid` and `vlist/react` entries drive the multi-framework examples |
+| `vlist` | The library being documented (`link:../vlist` locally, `latest` in production); its `vlist/vue`, `vlist/svelte`, `vlist/solid` and `vlist/react` entries drive the multi-framework examples |
 | `eta` | HTML templating for server-rendered pages |
 | `marked` | Markdown to HTML rendering |
 | `mongodb` | Data storage |

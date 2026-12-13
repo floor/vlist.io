@@ -349,10 +349,10 @@ jobs:
               echo "⚠️  photo set update failed; keeping the copy already there"
             fi
 
-            # Replace file: dependencies with npm registry versions BEFORE building
-            # (file: paths are for local dev only — they don't exist on the server)
+            # Replace link: dependencies with npm registry versions BEFORE building
+            # (link: paths are for local dev only — they don't exist on the server)
             echo "🔗 Resolving production dependencies (vlist@$VLIST_SPEC)..."
-            sed -i "s|\"vlist\": \"file:../vlist\"|\"vlist\": \"$VLIST_SPEC\"|" package.json
+            sed -i "s|\"vlist\": \"link:../vlist\"|\"vlist\": \"$VLIST_SPEC\"|" package.json
 
             # Install into a side directory, not into node_modules: 3.3.1's
             # deploy deleted the live tree before a fallible install, the
