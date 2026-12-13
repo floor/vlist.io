@@ -544,8 +544,8 @@ This is convenient but can make public import boundaries blurrier.
 
 Split entry points:
 
-- `@floor/vlist/core` — stable public core.
-- `@floor/vlist/internals` — low-level internals.
+- `vlist/core` — stable public core.
+- `vlist/internals` — low-level internals.
 
 Or keep the file but remove unused/stale exports.
 
