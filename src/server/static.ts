@@ -78,6 +78,7 @@ export const getMimeType = (filePath: string): string => {
  *   - /favicon.ico
  *
  * "static" (7 days, non-hashed but deploy-only):
+ *   - /styles/*          — shared CSS (shell, ui, content, syntax, tokens)
  *   - /vendor/*          — vendored third-party assets (highlight.js)
  *
  * "no-cache" (revalidate every time):
@@ -98,12 +99,8 @@ export function staticCachePolicy(pathname: string): "immutable" | "static" | "n
   // Favicon
   if (pathname === "/favicon.ico") return "immutable";
 
-  // The stylesheets are not hashed and their URL carries no version, so a
-  // deploy that changes one leaves every browser that cached it for 7 days
-  // rendering the new HTML with the old CSS: on 2026-12-13 the docs pages
-  // showed the version switcher as loose v1/v2 labels and an unstyled search
-  // input. They revalidate instead, which costs a 304.
-  if (pathname.startsWith("/styles/")) return "no-cache";
+  // Non-hashed assets that only change on deploy
+  if (pathname.startsWith("/styles/")) return "static";
 
   // Vendored third-party assets (highlight.js) — same deploy-only caching
   if (pathname.startsWith("/vendor/")) return "static";

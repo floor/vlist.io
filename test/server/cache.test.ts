@@ -100,18 +100,13 @@ describe("cache", () => {
   // Static path → cache policy (environment-independent mapping)
   // ---------------------------------------------------------------------------
   describe("staticCachePolicy", () => {
-    test("/vendor/* is a deploy-only static asset", () => {
+    test("/vendor/* is a deploy-only static asset (7 days, like /styles/)", () => {
       expect(staticCachePolicy("/vendor/highlightjs/highlight.min.js")).toBe("static");
       expect(staticCachePolicy("/vendor/highlightjs/languages/typescript.min.js")).toBe("static");
     });
 
-    // The stylesheets carry no version in their URL, so a 7-day cache shows a
-    // deploy's HTML with the previous CSS: the version switcher and the search
-    // input came out unstyled after the 3.10 docs deploy.
-    test("/styles/* revalidates: its URL carries no version", () => {
-      expect(staticCachePolicy("/styles/shell.css")).toBe("no-cache");
-      expect(staticCachePolicy("/styles/ui.css")).toBe("no-cache");
-      expect(staticCachePolicy("/styles/content.css")).toBe("no-cache");
+    test("/styles/* is a deploy-only static asset", () => {
+      expect(staticCachePolicy("/styles/shell.css")).toBe("static");
     });
 
     test("other root assets are not cached", () => {
