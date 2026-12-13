@@ -1,6 +1,6 @@
 ---
 created: 2026-05-27
-updated: 2026-09-16
+updated: 2026-12-13
 status: published
 ---
 
@@ -37,6 +37,9 @@ import {
   page, scrollbar, search, selection, snapshots,
   sortable, table, transition, tree,
 
+  // Optional carousel layout
+  carouselKeylines,
+
   // Utilities
   createStats,
 } from "vlist";
@@ -68,12 +71,24 @@ import type {
   GridConfig, GridSizeContext, GridHeightContext,
   MasonryConfig, GroupsConfig, GroupHeaderConfig,
 
+  // Carousel
+  CarouselFeature,
+
   // Viewport
   Range, ViewportState,
 
   // Events
   EventHandler, Unsubscribe,
 } from "vlist";
+```
+
+A `CarouselFeature` receives a `CarouselHost` and can supply a `CarouselLayout`. In 3.10.0 the package root exports `CarouselFeature`. To name `CarouselHost` and `CarouselLayout`, derive them from that type.
+
+```ts
+import type { CarouselFeature } from "vlist";
+
+type CarouselHost = Parameters<CarouselFeature>[0];
+type CarouselLayout = NonNullable<ReturnType<NonNullable<CarouselHost["layout"]>>>;
 ```
 
 ---

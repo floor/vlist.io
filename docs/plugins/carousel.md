@@ -1,6 +1,6 @@
 ---
 created: 2026-06-06
-updated: 2026-09-16
+updated: 2026-12-13
 status: published
 ---
 
@@ -22,15 +22,20 @@ list.on("carousel:change", ({ index }) => {
 });
 ```
 
+The 3.10.0 release measured 19,677 bytes gzipped for the base list with `carousel()`, up from 16.0 KB in the previous release. The [bundle size table](/docs/bundle-size) tracks the installed release.
+
 ## Config
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `variant` | `CarouselVariant \| SlotConfig \| SlotConfigResolver` | `"full"` | Layout variant name, a `SlotConfig` object, or a resolver function |
-| `snap` | `boolean` | `true` (`false` for `"free"`) | Snap to nearest item on scroll idle |
-| `snapDuration` | `number` | `400` | Snap animation duration in ms |
+| `snap` | `boolean` | `true` (`false` for `"free"`) | Land on a slide after input. The built-in `"full"` variant always snaps. |
+| `snapDuration` | `number` | unset | Override spring navigation with a timed animation in milliseconds. |
+| `snapEasing` | `(t: number) => number` | unset | Easing for timed navigation. Setting only the easing uses a 400 ms duration. |
 | `peek` | `number \| string \| "auto"` | `"auto"` | Visible peek of adjacent items (px, `"20%"`, or `"auto"`) |
 | `gap` | `number` | `0` | Gap between items in px |
+| `wheel` | `boolean` | `false` | Let a vertical wheel turn a horizontal carousel. By default it scrolls the page. Wheel and swipe input along the carousel axis always move the slides. |
+| `features` | `readonly CarouselFeature[]` | none | Optional capabilities, such as `[carouselKeylines()]`. |
 | `initialIndex` | `number` | `0` | Initial item index |
 
 ```ts
@@ -68,14 +73,26 @@ carousel({
 
 | Variant | Description | Snap |
 |---------|-------------|------|
-| `"full"` | One item fills the viewport edge-to-edge | Required |
-| `"hero"` | One large item + one small peek item | Required |
-| `"hero-center"` | One large centered item + two small peek items | Required |
-| `"multi"` | Multiple visible items: large + medium + small | Required |
-| `"uncontained"` | Single-size items scroll past the container edge | Optional |
-| `"multi-aspect"` | Variable-width items using native aspect ratios, no layout engine | No |
-| `"free"` | Items of various widths scroll freely, no snap | No |
-| `"static"` | Items use their native size, no layout engine | No |
+| `"full"` | Each slide stays the size of the container as the next pushes it out, separated by `gap`. Each slide’s text fades in proportion to how much is visible. | Always |
+| `"hero"` | One large item + one small peek item | On by default |
+| `"hero-center"` | One large centered item + two small peek items | On by default |
+| `"multi"` | Multiple visible items: large + medium + small | On by default |
+| `"uncontained"` | Single-size items scroll past the container edge | On by default |
+| `"multi-aspect"` | Variable-width items using native aspect ratios, no layout engine | On by default |
+| `"free"` | Items of various widths scroll freely by default | Off by default |
+| `"static"` | Items use their native size, no layout engine | On by default |
+
+## Keylines
+
+```ts
+import { carousel, carouselKeylines } from "vlist";
+
+const hero = carousel({ variant: "hero", features: [carouselKeylines()] });
+```
+
+With keylines, `"multi"`, `"hero"` and `"hero-center"` fit large, medium and small slides to the container. Each slide changes size as it moves through those positions. Small slides measure 40–56 px unless you set `peek`. Under `"uncontained"`, slides keep the size supplied by the list. With reduced motion enabled, keyline slides have a single size and move without animation.
+
+Omit the feature to use the slot presets. Bundlers can leave the keyline code out when you do not import it. A custom resolver registered over `"full"` still controls that variant’s layout.
 
 ## Presets
 
@@ -143,6 +160,8 @@ const config = hero(800, 56);
 | `goTo(index, options?)` | Navigate to a specific item. Instant by default; pass `{ behavior: "smooth" }` to animate. Options: `{ direction, behavior, duration }` |
 | `getCarouselState()` | Returns `{ index, scrollPosition }` |
 
+Animated navigation and arrow keys use the same spring as a drag release. Press Next twice while moving and the target advances twice without stopping in between. Set `snapDuration` or `snapEasing` for timed navigation, or pass a duration for an individual move, for example `list.goTo(4, { behavior: "smooth", duration: 250 })`.
+
 ### goTo direction
 
 | Direction | Behavior |
@@ -177,8 +196,8 @@ The `textFade` option on `SlotConfig` controls how `--vlist-carousel-role-weight
 
 | Mode | Behavior | Used by |
 |------|----------|---------|
-| `"role"` (default) | `1 - progress` for large items, `0` for medium/small. Text is visible on the focal item and fades during transitions. | `hero`, `hero-center`, `multi`, `full` |
-| `"viewport"` | Visibility ratio — how much of the item is inside the viewport. Text fades in as an item enters and out as it leaves. | `multi-aspect` (no-engine) |
+| `"role"` (default) | `1 - progress` for large items, `0` for medium/small. Text is visible on the focal item and fades during transitions. | `hero`, `hero-center`, `multi` |
+| `"viewport"` | Visibility ratio — how much of the item is inside the viewport. Text fades in as an item enters and out as it leaves. | Built-in `full` and `multi-aspect` |
 | `"size"` | Ratio of the item's rendered size to the focal slot's size. Text fades when items shrink at the edges and appears when they grow. | `uncontained` |
 
 Use the variable in CSS to drive overlay opacity:
@@ -198,6 +217,10 @@ Use these variables in your CSS for scroll-driven effects:
 }
 ```
 
+## Custom features
+
+A `CarouselFeature` receives the per-list `CarouselHost`. Set its `layout` callback to supply a `CarouselLayout` for the container, or return `null` to keep the default layout. See [Exports](/docs/exports#types-public) for the 3.10.0 type imports.
+
 ## Stylesheet
 
 Optional structural styles for carousel slides. Handles media stabilization (no image "breathing" during transitions), overlay visibility, and text truncation:
@@ -205,6 +228,8 @@ Optional structural styles for carousel slides. Handles media stabilization (no 
 ```ts
 import "vlist/styles/carousel";
 ```
+
+The root has `vlist--draggable` and gains `vlist--dragging` during a drag. The stylesheet supplies grab and grabbing cursors. The viewport disables text selection and allows pinch zoom and cross-axis panning (horizontal carousels use `touch-action: pinch-zoom pan-y`).
 
 Add the `vlist-carousel-slide` classes to your template:
 
@@ -228,7 +253,15 @@ Set `--vlist-carousel-radius` on the slide to control border-radius:
 
 The plugin creates a **repeating virtual scroll window** — the content is repeated across multiple cycles with items mapped via modulo. Scrolling past the last item seamlessly continues to the first.
 
-Internally, the carousel supplies its own wrap handler, the runway, through `ctx.scroll.setWrap`. When the scroll position drifts too far from the middle cycle, the handler folds the logical position back by whole laps, so the user sees continuous forward or backward motion with no visual discontinuity. With `scroll.mode: "synthetic"` (or the deprecated `vlist/synthetic` entry), the synthetic input handler performs the same fold while a drag, a fling or a snap animation continues. The first synthetic carousel on a page starts on its runway and switches in place once the synthetic driver has loaded and the carousel is idle; later ones start synthetic. `"auto"` and `"native"` keep the runway.
+Since 3.10, the carousel handles input and advances its logical position with its own engine under every `scroll.mode`, including when imported through `vlist/synthetic`. It wraps by whole laps as you move. The carousel does not use a native scroller along its axis or load the synthetic driver. Setting `scroll: { mode: "synthetic" }` still reports `scroll:mode`.
+
+## Input
+
+Drag along the carousel’s axis with a mouse, finger or pen. A cross-axis touch pans the page. At 400 px/s or faster, releasing throws the carousel forward in the direction of travel. A single-slide layout advances one slide. A multi-slide layout can travel farther with a faster throw. With snapping enabled, a slower release settles on the nearest slide on a spring without bounce.
+
+Press a moving carousel to catch it. The click that ends a drag or catch is suppressed. With snapping enabled, clicking another slide brings it forward. Several clicks in succession take you to the last slide clicked.
+
+On a snapping carousel, wheel deltas accumulate over one gesture. Even a small turn advances to the first slide in its path, and larger turns can carry it farther. The carousel springs to that target without snapping back to the slide where the gesture started. With `snap: false`, the carousel follows the wheel directly.
 
 ## Compatibility
 
@@ -274,8 +307,15 @@ later breaks nobody while forbidding one later breaks everybody who shipped it.
 - Empty lists render nothing; all methods no-op
 - Single-item lists render one item; `next`/`prev` no-op
 - `getScrollPosition()` returns a normalized offset within one lap
+- If the container collapses to zero along the scroll axis (for example, in a hidden tab), the carousel remembers its slide and lays it out again when shown.
+
+### Known limits in 3.10.0
+
+- If slides arrive asynchronously, create the carousel once you have at least two items. Starting with zero or one and filling it later with `setItems()` leaves drag and wrap inactive. [Issue #565](https://github.com/floor/vlist/issues/565)
+- After a slide click, a press during later button or keyboard navigation can take a hold or a drag to stop the strip. A cross-axis touch while moving toward a clicked slide can interrupt it and settle on a different slide. [Issue #569](https://github.com/floor/vlist/issues/569)
+- The 3.10.0 input changes were verified in headless Chromium. Safari, Firefox and physical touch devices remain unverified.
 
 ## Examples
 
-- [Carousel](/examples/carousel) — MD3-aligned photo carousel with variant layouts and real photos
+- [Carousel](/examples/carousel) — select Hero and toggle **Material keylines** to compare the layouts. Turn on **Vertical wheel turns horizontal slides** to try wheel input.
 - [Plugin Wizard](/examples/plugin-wizard) — carousel-powered plugin explorer with dots, prev/next, and orientation toggle
