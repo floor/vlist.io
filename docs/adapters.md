@@ -67,9 +67,10 @@ For **Svelte 5 (5.32+)**, use the `vlistAttachment` attachment from `vlist/svelt
   import { vlistAttachment } from "vlist/svelte/attach";
   import { grid } from "vlist";
   import "vlist/styles";
+  import "vlist/styles/grid";
 
-  let items = $state([...]);
-  let instance = $state();
+  let items = $state.raw([...]);
+  let instance = $state.raw();
   const renderPhoto = (item) => `<img src="${item.src}" alt="">`;
 </script>
 
@@ -90,6 +91,7 @@ For **Svelte 4** (or Svelte 5 apps using actions), `vlist/svelte` exports the `u
   import { vlist } from "vlist/svelte";
   import { grid } from "vlist";
   import "vlist/styles";
+  import "vlist/styles/grid";
 
   let items = [...];
   let instance;
