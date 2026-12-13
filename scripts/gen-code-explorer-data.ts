@@ -10,7 +10,7 @@
  *
  *   bun scripts/gen-code-explorer-data.ts
  *
- * The vlist repo is resolved relatively (sibling checkout, per the `file:../vlist`
+ * The vlist repo is resolved relatively (sibling checkout, per the `link:../vlist`
  * dev layout) or via the VLIST_REPO env var — never an absolute path.
  */
 

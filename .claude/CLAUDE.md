@@ -128,13 +128,13 @@ Conventional Commits: `type(scope): description`
 
 | Package | Purpose |
 |---------|---------|
-| `vlist` | The library (`file:../vlist` locally, `latest` in production); its `vlist/vue`, `vlist/svelte`, `vlist/solid`, `vlist/react` entries drive the framework examples |
+| `vlist` | The library (`link:../vlist` locally, `latest` in production); its `vlist/vue`, `vlist/svelte`, `vlist/solid`, `vlist/react` entries drive the framework examples |
 | `eta` | HTML templating |
 | `marked` | Markdown → HTML |
 
 ## Common Pitfalls
 
-- **`file:` dependencies** — local dev uses `file:../vlist`, production swaps to npm `latest`. Never commit the swapped version.
+- **`link:` dependencies** — local dev uses `link:../vlist`, production swaps to npm `latest`. Never commit the swapped version.
 - **Port** — production serves on 3338 (`PORT`).
 - **Example builds** — must run `bun run build:examples` after changing example source code.
-- **vlist changes** — production picks up a vlist change only after a new npm release and its dispatch; local dev uses `file:../vlist`.
+- **vlist changes** — production picks up a vlist change only after a new npm release and its dispatch; local dev uses `link:../vlist`.
