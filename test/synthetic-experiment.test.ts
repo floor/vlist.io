@@ -29,7 +29,7 @@ describe("deployed synthetic experiment", () => {
     const response = await request("/experiments/synthetic/");
     const html = await response.text();
     expect(html).toContain('class="header"');
-    expect(html).toContain('href="/styles/shell.css"');
+    expect(html).toMatch(/href="\/styles\/shell\.css\?v=[^"]+"/);
     expect(html).toContain('href="/experiments/synthetic/styles.css"');
     expect(html).toContain('src="/experiments/synthetic/app.mjs"');
     expect(html).toContain("Experiments / RFC-014");

@@ -224,6 +224,15 @@ export const servePhoto = (pathname: string): Response | null => {
   return serveFile(join(PHOTOS_DIR, "photos", name), pathname);
 };
 
+/** `/dist/v<version>/<file>` — a semantic version, prerelease suffix included
+ *  (`3.11.0-rc.1`), and a file below it. */
+const VERSIONED_DIST_PATH = /^\/dist\/v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\/([^/]+)$/;
+
+export function versionedDistPath(pathname: string): { version: string; file: string } | null {
+  const match = VERSIONED_DIST_PATH.exec(pathname);
+  return match ? { version: match[1]!, file: match[2]! } : null;
+}
+
 export const resolveStatic = (pathname: string): Response | null => {
   if (pathname.startsWith("/photos/")) {
     return servePhoto(pathname);
@@ -256,10 +265,10 @@ export const resolveStatic = (pathname: string): Response | null => {
   // alone leaves the chunk at an unversioned, immutable URL: a browser keeps the
   // old chunk after a release. A path prefix keeps the two in step, and only the
   // version being served answers (older ones 404 rather than mix).
-  const versioned = /^\/dist\/v(\d+\.\d+\.\d+)\/(.+)$/.exec(pathname);
+  const versioned = versionedDistPath(pathname);
   if (versioned) {
-    if (versioned[1] !== vlistVersion()) return null;
-    return serveFromPackage(VLIST_ROOT, `/dist/${versioned[2]}`, pathname);
+    if (versioned.version !== vlistVersion()) return null;
+    return serveFromPackage(VLIST_ROOT, `/dist/${versioned.file}`, pathname);
   }
 
   // /dist/* → vlist package dist directory
