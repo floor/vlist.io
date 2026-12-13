@@ -34,7 +34,7 @@ All measurements are for ESM output with minification enabled. Gzipped delta is 
 
 The synthetic driver is not in the base. A list that goes synthetic, with `scroll.mode:
 "synthetic"` or `"auto"` past the browser's size limit, downloads it as a separate file,
-`synthetic-driver.js` — **6.5 KB gzipped**, the first time it needs it. That is the published
+`synthetic-driver.js` — **6.3 KB gzipped**, the first time it needs it. That is the published
 3.10.0 package's `dist/synthetic-driver.js`: 16,560 B minified, 6,485 B gzipped with Bun's
 `gzipSync` (6,441 B with `gzip -9`).
 
