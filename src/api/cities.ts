@@ -93,11 +93,40 @@ interface QueryFilters {
   maxPop?: number;
 }
 
+export interface SortEntry {
+  key: string;
+  direction: "asc" | "desc";
+}
+
 interface QueryOptions extends QueryFilters {
   offset: number;
   limit: number;
   sort: string;
   direction: string;
+  sorts?: SortEntry[];
+}
+
+/**
+ * Parse a `sorts` query param of the form `col1:asc,col2:desc` into validated
+ * `{ key, direction }` entries. Unknown columns are dropped so nothing outside
+ * `SORTABLE_COLUMNS` can ever reach SQL.
+ */
+export function parseSortsParam(raw: string | null): SortEntry[] {
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const entries: SortEntry[] = [];
+  for (const part of raw.split(",")) {
+    const [rawKey, rawDir] = part.trim().split(":");
+    const key = rawKey?.trim() ?? "";
+    const dir = (rawDir?.trim().toLowerCase() ?? "asc");
+    if (!SORTABLE_COLUMNS.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    entries.push({
+      key,
+      direction: VALID_DIRECTIONS.has(dir) ? (dir as "asc" | "desc") : "asc",
+    });
+  }
+  return entries;
 }
 
 /**
@@ -171,13 +200,35 @@ function buildWhere(filters: QueryFilters): [string, SQLQueryBindings[]] {
 export function getCities(options: QueryOptions): CitiesResponse {
   const database = getDb();
 
-  // Validate sort column (prevent SQL injection)
-  const sort = SORTABLE_COLUMNS.has(options.sort) ? options.sort : "population";
-  const direction = VALID_DIRECTIONS.has(options.direction)
-    ? options.direction
-    : "desc";
+  // Validate sort column(s) (prevent SQL injection)
+  const validSorts: SortEntry[] = [];
+  const seen = new Set<string>();
+  if (options.sorts && options.sorts.length > 0) {
+    for (const entry of options.sorts) {
+      if (!SORTABLE_COLUMNS.has(entry.key) || seen.has(entry.key)) continue;
+      seen.add(entry.key);
+      validSorts.push({
+        key: entry.key,
+        direction: VALID_DIRECTIONS.has(entry.direction)
+          ? (entry.direction as "asc" | "desc")
+          : "asc",
+      });
+    }
+  }
+  if (validSorts.length === 0) {
+    const sort = SORTABLE_COLUMNS.has(options.sort) ? options.sort : "population";
+    const direction = VALID_DIRECTIONS.has(options.direction)
+      ? (options.direction as "asc" | "desc")
+      : "desc";
+    validSorts.push({ key: sort, direction });
+  }
 
-  const collate = sort === "name" ? " COLLATE NOCASE" : "";
+  const orderBy = validSorts
+    .map(({ key, direction }) => {
+      const collate = key === "name" ? " COLLATE NOCASE" : "";
+      return `${key}${collate} ${direction.toUpperCase()}`;
+    })
+    .join(", ");
 
   const [whereClause, whereParams] = buildWhere(options);
 
@@ -196,7 +247,7 @@ export function getCities(options: QueryOptions): CitiesResponse {
     .query(
       `SELECT id, name, country_code, population, lat, lng, continent
        FROM cities${whereClause}
-       ORDER BY ${sort}${collate} ${direction.toUpperCase()}
+       ORDER BY ${orderBy}
        LIMIT ? OFFSET ?`,
     )
     .all(...whereParams, limit, offset) as City[];
@@ -320,11 +371,14 @@ export function parseQueryOptions(url: URL): QueryOptions & { delay: number } {
     return Math.max(min, Math.min(max, n));
   };
 
+  const parsedSorts = parseSortsParam(url.searchParams.get("sorts"));
+
   return {
     offset: intParam("offset", 0, 0, 1_000_000),
     limit: intParam("limit", DEFAULT_LIMIT, 1, MAX_LIMIT),
     sort: url.searchParams.get("sort") ?? "population",
     direction: url.searchParams.get("direction") ?? "desc",
+    sorts: parsedSorts.length > 0 ? parsedSorts : undefined,
     search: url.searchParams.get("search") ?? undefined,
     country: url.searchParams.get("country") ?? undefined,
     continent: url.searchParams.get("continent") ?? undefined,

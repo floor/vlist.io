@@ -316,9 +316,53 @@ function sortByColumns(data, sorts) {
   });
 }
 
+let tableGroupMap = null;
+
+/**
+ * Sort items within each arrangement group while preserving the groups' own
+ * order from `config.sortFn`. When `sorts` is empty, keeps `config.sortFn`'s
+ * order inside each group.
+ */
+function sortWithinGroups(data, config, sorts) {
+  const arranged = [...data].sort(config.sortFn);
+  const buckets = new Map();
+  for (const item of arranged) {
+    const key = config.getGroupKey(item);
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = [];
+      buckets.set(key, bucket);
+    }
+    bucket.push(item);
+  }
+  const result = [];
+  for (const bucket of buckets.values()) {
+    const ordered = sorts && sorts.length > 0 ? sortByColumns(bucket, sorts) : bucket;
+    for (const item of ordered) result.push(item);
+  }
+  return result;
+}
+
+function rebuildGroupMap(map, data, getGroupKey) {
+  map.clear();
+  data.forEach((item, index) => {
+    map.set(index, getGroupKey(item));
+  });
+}
+
 function applyColumnSorts(sorts) {
   columnSorts = (sorts || []).map(({ key, direction }) => ({ key, direction }));
-  sortedItems = sortByColumns(items, columnSorts);
+  const config = getArrangementConfig(currentArrangeBy);
+  const hasGroups = config.groupBy !== "none" && Boolean(config.getGroupKey);
+
+  if (hasGroups) {
+    sortedItems = sortWithinGroups(items, config, columnSorts);
+    if (tableGroupMap) {
+      rebuildGroupMap(tableGroupMap, sortedItems, config.getGroupKey);
+    }
+  } else {
+    sortedItems = sortByColumns(items, columnSorts);
+  }
 
   if (list && currentView === "list") {
     list.setItems(sortedItems);
@@ -618,25 +662,18 @@ function createTableList() {
   const config = getArrangementConfig(currentArrangeBy);
   const hasGroups = config.groupBy !== "none";
 
-  // When grouping is active, use the arrangement sort (groups must be contiguous).
-  // Otherwise use the column sorts or the default name sort.
-  if (hasGroups) {
-    sortedItems = [...items].sort(config.sortFn);
+  // When grouping is active, sort within each group (keeping groups contiguous
+  // and in their arrangement order). Otherwise sort flat by columnSorts.
+  if (hasGroups && config.getGroupKey) {
+    sortedItems = sortWithinGroups(items, config, columnSorts);
+    tableGroupMap = new Map();
+    rebuildGroupMap(tableGroupMap, sortedItems, config.getGroupKey);
   } else {
     sortedItems = sortByColumns(items, columnSorts);
+    tableGroupMap = null;
   }
 
-  // Build group map if grouping is enabled
-  let groupMap = null;
-  if (hasGroups && config.getGroupKey) {
-    groupMap = new Map();
-    const groupCounts = {};
-    sortedItems.forEach((item, index) => {
-      const groupKey = config.getGroupKey(item);
-      groupMap.set(index, groupKey);
-      groupCounts[groupKey] = (groupCounts[groupKey] || 0) + 1;
-    });
-  }
+  const groupMap = tableGroupMap;
 
   const features = [
     // Always installed: Shift+Alt+Arrow on a header pins or unpins that column
