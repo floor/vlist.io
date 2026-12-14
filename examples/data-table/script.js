@@ -41,6 +41,7 @@ export let currentBorderMode = "both";
 export let currentFillMode = "spacer";
 export let currentPinMode = "none";
 export let useColumnReorder = true;
+export let currentSorts = [{ key: "population", direction: "desc" }];
 export let sortKey = "population";
 export let sortDirection = "desc";
 export let searchQuery = "";
@@ -90,12 +91,15 @@ export function setUseCustomScrollbar(v) {
  * Called by the adapter on every read so sorting/filtering
  * is always handled server-side.
  */
-function buildParams(offset, limit, key = sortKey, direction = sortDirection) {
+function buildParams(offset, limit, sorts = currentSorts) {
+  const effective = sorts && sorts.length > 0 ? sorts : [{ key: "id", direction: "asc" }];
+  const primary = effective[0];
   const params = new URLSearchParams({
     offset: String(offset),
     limit: String(limit),
-    sort: key,
-    direction,
+    sort: primary.key,
+    direction: primary.direction,
+    sorts: effective.map((s) => `${s.key}:${s.direction}`).join(","),
   });
 
   if (searchQuery) params.set("search", searchQuery);
@@ -318,33 +322,37 @@ export function getColumns() {
 let pendingSort = null;
 let filterDebounce = null;
 
-export async function applySort(key, direction) {
+export async function applySort(nextSorts) {
   if (!list) return;
   clearTimeout(filterDebounce);
   pendingSort?.controller.abort();
+  const normalized = (nextSorts || []).map(({ key, direction }) => ({
+    key,
+    direction: direction || "asc",
+  }));
   const request = {
-    key: key ?? "id",
-    direction: key === null ? "asc" : direction || "asc",
+    sorts: normalized,
     controller: new AbortController(),
   };
   pendingSort = request;
 
   let page;
   try {
-    const params = buildParams(0, CHUNK_SIZE, request.key, request.direction);
+    const params = buildParams(0, CHUNK_SIZE, request.sorts);
     page = await fetchCities(params, request.controller.signal);
   } catch (error) {
     if (request.controller.signal.aborted) return;
     pendingSort = null;
-    list.setSort(sortKey, sortDirection);
+    list.setSort(currentSorts);
     console.error("Could not sort cities:", error);
     return;
   }
 
   if (pendingSort !== request) return;
   pendingSort = null;
-  sortKey = request.key;
-  sortDirection = request.direction;
+  currentSorts = request.sorts;
+  sortKey = currentSorts[0]?.key ?? null;
+  sortDirection = currentSorts[0]?.direction ?? "asc";
   loadedCount = 0;
 
   // Reload still resets the old cache and scroll position. Its first read
@@ -355,7 +363,7 @@ export async function applySort(key, direction) {
   } finally {
     prefetchedFirstPage = null;
   }
-  list.setSort(sortKey, sortDirection);
+  list.setSort(currentSorts);
   updateContext();
   updateSortDetail();
 }
@@ -369,7 +377,7 @@ export async function applyFilters() {
   pendingSort?.controller.abort();
   filterDebounce = setTimeout(async () => {
     if (pendingSort) {
-      await applySort(pendingSort.key, pendingSort.direction);
+      await applySort(pendingSort.sorts);
       return;
     }
     loadedCount = 0;
@@ -507,7 +515,10 @@ export function createList() {
         rowBorders,
         minColumnWidth: 50,
         fillWidth: currentFillMode === "none" ? false : currentFillMode,
-        sort: sortKey ? { key: sortKey, direction: sortDirection } : undefined,
+        multiSort: true,
+        sort: currentSorts.length
+          ? currentSorts.map(({ key, direction }) => ({ key, direction }))
+          : undefined,
         features,
       }),
       ...(useGroups
@@ -538,9 +549,14 @@ export function createList() {
     updateInfo();
   });
 
-  // Sort event — server-side sorting
-  list.on("column:sort", ({ key, direction }) => {
-    return applySort(direction === null ? null : key, direction);
+  // Sort event — server-side multi-column sorting
+  list.on("column:sort", ({ key, direction, sorts }) => {
+    const next = Array.isArray(sorts)
+      ? sorts
+      : direction === null
+        ? []
+        : [{ key, direction }];
+    return applySort(next);
   });
 
   // Selection event — show detail panel
@@ -609,19 +625,24 @@ const sortDetailEl = document.getElementById("sort-detail");
 function updateSortDetail() {
   if (!sortDetailEl) return;
 
-  if (sortKey === null) {
+  if (currentSorts.length === 0) {
     sortDetailEl.innerHTML = `
-      <span class="ui-detail__empty">Click a column header to sort</span>
+      <span class="ui-detail__empty">Click a column header to sort (Shift+click for multi-sort)</span>
     `;
   } else {
-    const arrow = sortDirection === "asc" ? "▲" : "▼";
-    const label = sortDirection === "asc" ? "Ascending" : "Descending";
-    sortDetailEl.innerHTML = `
+    const showPriority = currentSorts.length > 1;
+    sortDetailEl.innerHTML = currentSorts
+      .map(({ key, direction }, idx) => {
+        const arrow = direction === "asc" ? "▲" : "▼";
+        const label = direction === "asc" ? "Ascending" : "Descending";
+        const badge = showPriority ? `${idx + 1}. ` : "";
+        return `
       <div class="sort-info">
-        <span class="sort-info__key">${sortKey}</span>
+        <span class="sort-info__key">${badge}${key}</span>
         <span class="sort-info__dir">${arrow} ${label}</span>
-      </div>
-    `;
+      </div>`;
+      })
+      .join("");
   }
 }
 
@@ -636,7 +657,9 @@ export function updateContext() {
   if (infoColumns) infoColumns.textContent = getColumns().length;
   if (infoSort) {
     infoSort.textContent =
-      sortKey !== null ? `${sortKey} ${sortDirection}` : "none";
+      currentSorts.length > 0
+        ? currentSorts.map((s) => `${s.key} ${s.direction}`).join(", ")
+        : "none";
   }
 
   // Update result count

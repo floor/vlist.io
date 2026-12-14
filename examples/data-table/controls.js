@@ -123,7 +123,7 @@ if (reorderToggle) {
 // Search — debounced text input, triggers server-side search
 // =============================================================================
 
-const searchInput = document.getElementById("search-input");
+const searchInput = document.getElementById("city-search-input");
 let searchTimeout = null;
 
 if (searchInput) {

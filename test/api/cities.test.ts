@@ -8,6 +8,7 @@ import {
   getContinents,
   getStats,
   parseQueryOptions,
+  parseSortsParam,
   MAX_LIMIT,
   DEFAULT_LIMIT,
 } from "../../src/api/cities";
@@ -112,6 +113,46 @@ describe("cities", () => {
       });
 
       expect(result.items.length).toBeGreaterThan(0);
+    });
+
+    test("parseSortsParam parses valid multi-key sorts and drops unknown columns", () => {
+      expect(parseSortsParam("country_code:asc,population:desc")).toEqual([
+        { key: "country_code", direction: "asc" },
+        { key: "population", direction: "desc" },
+      ]);
+      expect(parseSortsParam("country_code:asc,DROP TABLE cities:desc,population:DESC,country_code:desc")).toEqual([
+        { key: "country_code", direction: "asc" },
+        { key: "population", direction: "desc" },
+      ]);
+      const parsed = parseQueryOptions(new URL("http://localhost/api/cities?sorts=country_code:asc,population:desc"));
+      expect(parsed.sorts).toEqual([
+        { key: "country_code", direction: "asc" },
+        { key: "population", direction: "desc" },
+      ]);
+    });
+
+    test.skipIf(missing("cities"))("sorts by multiple columns in order (country_code asc, population desc)", () => {
+      const result = getCities({
+        offset: 0,
+        limit: 40,
+        sort: "country_code",
+        direction: "asc",
+        sorts: [
+          { key: "country_code", direction: "asc" },
+          { key: "population", direction: "desc" },
+        ],
+      });
+
+      expect(result.items.length).toBeGreaterThan(10);
+      for (let i = 1; i < result.items.length; i++) {
+        const prev = result.items[i - 1]!;
+        const curr = result.items[i]!;
+        if (prev.country_code === curr.country_code) {
+          expect(prev.population).toBeGreaterThanOrEqual(curr.population);
+        } else {
+          expect(prev.country_code < curr.country_code).toBe(true);
+        }
+      }
     });
 
     test.skipIf(missing("cities"))("falls back to population sort for invalid column", () => {
