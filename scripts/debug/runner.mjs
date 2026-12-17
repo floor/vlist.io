@@ -184,6 +184,11 @@ export async function runBrowserSuite() {
       file: join(root, "scripts/debug/tests/data-table-sort.mjs"),
       args: [],
     },
+    {
+      name: "code-explorer-focus.mjs",
+      file: join(root, "scripts/debug/tests/code-explorer-focus.mjs"),
+      args: [],
+    },
   ];
 
   let passed = 0;
