@@ -134,6 +134,53 @@ await run("/examples/code-explorer", { settle: 1000 }, async (s) => {
   const disPick = await readState(page);
   check("disabled: focus moves into symbol list on click", disPick.focusInSymbols, disPick);
 
+  // 6. Tree type-ahead then Enter: updates aria-selected on the picked file, moves focus to symbols, and filters
+  await page.reload({ waitUntil: "networkidle0" });
+  await wait(400);
+  await setBar(page, "hidden");
+  await page.focus("#tree-container .vlist-content");
+  await wait(100);
+  // ArrowDown onto constants.ts first so it is selected, then type-ahead "i" to jump focus to index.ts.
+  for (let i = 0; i < 3; i++) {
+    const cur = await page.evaluate(() => document.querySelector("#cx-context")?.textContent?.trim() ?? "");
+    if (cur.includes("constants.ts")) break;
+    await page.keyboard.press("ArrowDown");
+    await wait(150);
+  }
+  await page.keyboard.press("i");
+  await wait(200);
+  await page.keyboard.press("Enter");
+  await wait(250);
+  const taAfterEnter = await page.evaluate(() => {
+    const tc = document.querySelector("#tree-container");
+    const sc = document.querySelector("#symbol-container");
+    const ae = document.activeElement;
+    const selectedIds = tc
+      ? [...tc.querySelectorAll('[data-id][aria-selected="true"]')].map((el) => el.getAttribute("data-id"))
+      : [];
+    const ctx = document.querySelector("#cx-context")?.textContent?.trim() ?? "";
+    return {
+      selectedIds,
+      ctx,
+      focusInSymbols: !!(sc && ae && sc.contains(ae)),
+    };
+  });
+  check(
+    "type-ahead then Enter: moves aria-selected onto index.ts and focuses symbol list",
+    taAfterEnter.focusInSymbols && taAfterEnter.ctx.includes("index.ts") && taAfterEnter.selectedIds.includes("src/index.ts"),
+    taAfterEnter,
+  );
+
+  // 7. Modifier + Enter (Ctrl+Enter) on a file in the tree does not steal focus
+  await page.focus("#tree-container .vlist-content");
+  await wait(100);
+  await page.keyboard.down("Control");
+  await page.keyboard.press("Enter");
+  await page.keyboard.up("Control");
+  await wait(150);
+  const afterCtrlEnter = await readState(page);
+  check("modifier: Ctrl+Enter keeps focus in tree", afterCtrlEnter.focusInTree && !afterCtrlEnter.focusInSymbols, afterCtrlEnter);
+
   if (failures.length > 0) {
     console.error("\nFailures:\n  " + failures.join("\n  "));
     return { pass: false };

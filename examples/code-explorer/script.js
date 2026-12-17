@@ -206,11 +206,13 @@ function buildTree() {
   });
   treeContainer?.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" && e.key !== " ") return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     const activeId = treeContainer.querySelector(".vlist-content")?.getAttribute("aria-activedescendant");
     const id = (activeId && document.getElementById(activeId)?.dataset?.id) || treeList?.getSelected?.()[0];
     if (id && FILE_IDS.has(id)) {
       e.preventDefault();
       e.stopPropagation();
+      treeList?.select?.(id);
       onTreeSelect(id);
       focusRight();
     }
