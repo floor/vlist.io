@@ -86,6 +86,7 @@ for (const [, arr] of symbolsByFile) {
 
 // All file paths (for dir → files lookup).
 const ALL_FILES = VLIST_TREE.filter((n) => n.kind === "file").map((n) => n.id);
+const FILE_IDS = new Set(ALL_FILES);
 
 // Collect symbols for a selection: null → all, file → its symbols, dir → all files under it.
 function symbolsFor(nodeId) {
@@ -195,6 +196,36 @@ function buildTree() {
   });
   treeList.on("tree:expand", ({ id }) => { treeList.select(id); onTreeSelect(id); });
   treeList.on("tree:collapse", ({ id }) => { treeList.select(id); onTreeSelect(id); });
+
+  // Deliberate file pick (click, or Enter/Space on a file) moves focus to the
+  // right pane so typing filters immediately. Arrow keys stay in the tree.
+  const treeContainer = document.getElementById("tree-container");
+  treeContainer?.addEventListener("click", (e) => {
+    const row = e.target.closest("[data-id]");
+    if (row && FILE_IDS.has(row.dataset.id)) focusRight();
+  });
+  treeContainer?.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const activeId = treeContainer.querySelector(".vlist-content")?.getAttribute("aria-activedescendant");
+    const id = (activeId && document.getElementById(activeId)?.dataset?.id) || treeList?.getSelected?.()[0];
+    if (id && FILE_IDS.has(id)) {
+      e.preventDefault();
+      e.stopPropagation();
+      treeList?.select?.(id);
+      onTreeSelect(id);
+      focusRight();
+    }
+  }, true);
+}
+
+function focusRight() {
+  const c = document.getElementById("symbol-container");
+  if (!c) return;
+  const target = searchBar === "visible"
+    ? (c.querySelector(".vlist-search__input") ?? c.querySelector(".vlist-content"))
+    : c.querySelector(".vlist-content");
+  target?.focus({ preventScroll: true });
 }
 
 // =============================================================================
